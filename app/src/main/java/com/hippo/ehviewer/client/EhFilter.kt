@@ -30,7 +30,7 @@ object EhFilter {
     private val mCommenterFilterList: MutableList<Filter> = ArrayList()
     private val mCommentFilterList: MutableList<Filter> = ArrayList()
 
-    private const val MODE_TITLE = 0
+    const val MODE_TITLE = 0
     const val MODE_UPLOADER = 1
     const val MODE_TAG = 2
     private const val MODE_TAG_NAMESPACE = 3
@@ -46,17 +46,17 @@ object EhFilter {
             val filter = list[i]
             when (filter.mode) {
                 MODE_TITLE -> {
-                    filter.text = filter.text!!.lowercase(Locale.getDefault())
+                    filter.text = filter.text!!.lowercase(Locale.ROOT)
                     mTitleFilterList.add(filter)
                 }
 
                 MODE_TAG -> {
-                    filter.text = filter.text!!.lowercase(Locale.getDefault())
+                    filter.text = filter.text!!.lowercase(Locale.ROOT)
                     mTagFilterList.add(filter)
                 }
 
                 MODE_TAG_NAMESPACE -> {
-                    filter.text = filter.text!!.lowercase(Locale.getDefault())
+                    filter.text = filter.text!!.lowercase(Locale.ROOT)
                     mTagNamespaceFilterList.add(filter)
                 }
 
@@ -115,22 +115,29 @@ object EhFilter {
     fun addFilter(filter: Filter): Boolean {
         // enable filter by default before it is added to database
         filter.enable = true
+        when (filter.mode) {
+            MODE_TITLE, MODE_TAG, MODE_TAG_NAMESPACE -> {
+                filter.text = filter.text!!.lowercase(Locale.ROOT)
+            }
+        }
+        if (filter.mode == MODE_TITLE) {
+            val existing = mTitleFilterList.find { it.text.equals(filter.text, ignoreCase = true) }
+            if (existing != null) {
+                return if (existing.enable != true) {
+                    triggerFilter(existing)
+                    true
+                } else {
+                    false
+                }
+            }
+        }
         if (!EhDB.addFilter(filter)) return false
         when (filter.mode) {
-            MODE_TITLE -> {
-                filter.text = filter.text!!.lowercase(Locale.getDefault())
-                mTitleFilterList.add(filter)
-            }
+            MODE_TITLE -> mTitleFilterList.add(filter)
 
-            MODE_TAG -> {
-                filter.text = filter.text!!.lowercase(Locale.getDefault())
-                mTagFilterList.add(filter)
-            }
+            MODE_TAG -> mTagFilterList.add(filter)
 
-            MODE_TAG_NAMESPACE -> {
-                filter.text = filter.text!!.lowercase(Locale.getDefault())
-                mTagNamespaceFilterList.add(filter)
-            }
+            MODE_TAG_NAMESPACE -> mTagNamespaceFilterList.add(filter)
 
             MODE_UPLOADER -> mUploaderFilterList.add(filter)
 
@@ -163,6 +170,26 @@ object EhFilter {
     }
 
     @Synchronized
+    fun needTitles(): Boolean = mTitleFilterList.any { it.enable == true }
+
+    @Synchronized
+    fun hasTitleFilter(text: String): Boolean {
+        val normalized = text.lowercase(Locale.ROOT)
+        return mTitleFilterList.any { it.enable == true && it.text.equals(normalized, ignoreCase = true) }
+    }
+
+    @Synchronized
+    fun deleteTitleFilter(text: String): Boolean {
+        val normalized = text.lowercase(Locale.ROOT)
+        val matches = mTitleFilterList.filter { it.text.equals(normalized, ignoreCase = true) }
+        if (matches.isEmpty()) return false
+        for (filter in matches) {
+            deleteFilter(filter)
+        }
+        return true
+    }
+
+    @Synchronized
     fun needTags(): Boolean = mTagFilterList.isNotEmpty() || mTagNamespaceFilterList.isNotEmpty()
 
     @Synchronized
@@ -171,19 +198,22 @@ object EhFilter {
             return false
         }
 
-        // Title
+        // Check both English and Japanese titles with literal symbol preservation
         val title = info.title
+        val titleJpn = info.titleJpn
         val filters: List<Filter> = mTitleFilterList
-        if (null != title && filters.isNotEmpty()) {
+        if (filters.isNotEmpty() && (!title.isNullOrEmpty() || !titleJpn.isNullOrEmpty())) {
             var i = 0
             val n = filters.size
             while (i < n) {
-                if (filters[i].enable!! &&
-                    title.lowercase(Locale.getDefault()).contains(
-                        filters[i].text!!,
-                    )
-                ) {
-                    return false
+                val f = filters[i]
+                val pattern = f.text
+                if (f.enable == true && !pattern.isNullOrEmpty()) {
+                    if ((!title.isNullOrEmpty() && title.contains(pattern, ignoreCase = true)) ||
+                        (!titleJpn.isNullOrEmpty() && titleJpn.contains(pattern, ignoreCase = true))
+                    ) {
+                        return false
+                    }
                 }
                 i++
             }

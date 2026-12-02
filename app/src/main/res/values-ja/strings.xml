@@ -175,6 +175,7 @@
     <!-- Gallery Detail Scene -->
     <string name="download_upgradeable">アップグレードができます</string>
     <string name="download_upgrade_existed">ギャラリーはすでに存在します。削除をして再度やり直してください。</string>
+    <string name="download_upgrade_merged">最新バージョンのギャラリーと統合しました</string>
     <string name="download_upgrade_service_failed">システムの制限により、ダウンロードサービスをバックグラウンドから開始できません。開始をするには「OK」をタップしてください。</string>
     <string name="read_from">%d ページを読む</string>
     <plurals name="page_count">
@@ -206,6 +207,9 @@
     <string name="open_in_other_app">他のアプリで開く</string>
     <string name="filter_the_uploader">アップローダーの「%s」をブロックしますか？</string>
     <string name="filter_added">ブロックを追加しました</string>
+    <string name="filter_removed">ブロックを解除しました</string>
+    <string name="filter_title_action">タイトルブロック</string>
+    <string name="filter_title_dialog_hint">トークンをタップしてタイトルブロックを追加または解除します</string>
     <string name="copy_trans">翻訳をコピー</string>
     <string name="show_definition">ヘルプを表示</string>
     <string name="filter_the_tag">「%s」のタグをブロックしますか？</string>
@@ -339,6 +343,7 @@
     <string name="download_update_check_message">現在のラベル内のギャラリーに新しいバージョンがあるか順番に確認します。件数が多い場合は時間がかかることがあります。</string>
     <string name="download_update_none">更新は見つかりませんでした</string>
     <string name="download_update_check_done">%1$d 件の更新が見つかりました (%2$d 件失敗)</string>
+    <string name="download_update_rate_limited">アクセス頻度制限を検出したため、IP 制限を防ぐためにチェックを停止しました（%1$d 件検出）</string>
     <string name="download_duplicate_searching">重複または類似タイトルを検索中…</string>
     <string name="download_duplicate_none">重複タイトルは見つかりませんでした</string>
     <string name="download_duplicate_found">%2$d グループ、合計 %1$d 件の重複・類似ギャラリーが見つかりました</string>
@@ -357,6 +362,7 @@
     <string name="download_sort_category_asc">ギャラリーのカテゴリー (昇順)</string>
     <string name="download_sort_category_desc">ギャラリーのカテゴリー (降順)</string>
     <string name="download_sort_shuffle">ランダム</string>
+    <string name="download_sort_title_similarity">タイトル類似度</string>
     <string name="download_reset_reading_progress">閲覧進捗をリセット</string>
     <string name="reset_reading_progress_message">すべてのダウンロード済みのギャラリーの閲覧進捗をリセットしますか？</string>
     <!-- Download Fab Action -->
@@ -490,6 +496,8 @@
     <string name="settings_download_media_scan">メディアスキャンを許可する</string>
     <string name="settings_download_media_scan_summary_on">ギャラリーアプリで他の人に見せないようにします</string>
     <string name="settings_download_media_scan_summary_off">ほとんどのギャラリーアプリでダウンロード先のパスを無視します</string>
+    <string name="settings_download_double_click_download">ダブルタップでクイックダウンロード</string>
+    <string name="settings_download_double_click_download_summary">一覧でギャラリーをダブルタップするとダウンロードを開始します</string>
     <string name="settings_download_concurrency">ダウンロードのスレッド数</string>
     <string name="settings_download_concurrency_summary">同時に最大 %s 枚の画像をダウンロードします</string>
     <string name="settings_download_download_delay">ダウンロードの遅延</string>

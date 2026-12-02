@@ -232,20 +232,68 @@ object DownloadManager : OnSpiderListener {
      */
     fun startDownload(galleryInfo: GalleryInfo, label: String?, time: Long = -1L, upgradeFrom: Long = -1L) {
         if (mCurrentTask != null && mCurrentTask!!.gid == galleryInfo.gid) {
-            // It is current task
+            if (upgradeFrom > 0L && upgradeFrom != galleryInfo.gid) {
+                val currentTask = mCurrentTask!!
+                val oldLabel = mAllInfoMap[upgradeFrom]?.label
+                val replaced = detachUpgradedOldInfo(upgradeFrom)
+                var labelChanged = false
+                if (currentTask.label == null && oldLabel != null) {
+                    val dstList = getInfoListForLabel(oldLabel)
+                    if (dstList != null) {
+                        mDefaultInfoList.remove(currentTask)
+                        currentTask.label = oldLabel
+                        dstList.add(currentTask)
+                        dstList.sortByDateDescending()
+                        EhDB.putDownloadInfo(currentTask)
+                        labelChanged = true
+                    }
+                }
+                if (replaced || labelChanged) {
+                    for (l in mDownloadInfoListeners) {
+                        l!!.onReload()
+                    }
+                }
+            }
             return
         }
 
         // Check in download list
         var info = mAllInfoMap[galleryInfo.gid]
         if (info != null) { // Get it in download list
-            if (info.state != DownloadInfo.STATE_WAIT) {
+            var replaced = false
+            var labelChanged = false
+            if (upgradeFrom > 0L && upgradeFrom != galleryInfo.gid) {
+                val oldLabel = mAllInfoMap[upgradeFrom]?.label
+                replaced = detachUpgradedOldInfo(upgradeFrom)
+                if (info.label == null && oldLabel != null) {
+                    val dstList = getInfoListForLabel(oldLabel)
+                    if (dstList != null) {
+                        mDefaultInfoList.remove(info)
+                        info.label = oldLabel
+                        dstList.add(info)
+                        dstList.sortByDateDescending()
+                        labelChanged = true
+                    }
+                }
+            }
+            val stateChanged = info.state != DownloadInfo.STATE_WAIT
+            if (stateChanged) {
                 // Set state DownloadInfo.STATE_WAIT
                 info.state = DownloadInfo.STATE_WAIT
                 // Add to wait list
-                mWaitList.add(info)
+                if (!mWaitList.contains(info)) {
+                    mWaitList.add(info)
+                }
+            }
+            if (stateChanged || labelChanged) {
                 // Update in DB
                 EhDB.putDownloadInfo(info)
+            }
+            if (replaced || labelChanged) {
+                for (l in mDownloadInfoListeners) {
+                    l!!.onReload()
+                }
+            } else if (stateChanged) {
                 // Notify state update
                 val list: List<DownloadInfo>? = getInfoListForLabel(info.label)
                 if (list != null) {
@@ -253,6 +301,8 @@ object DownloadManager : OnSpiderListener {
                         l!!.onUpdate(info, list)
                     }
                 }
+            }
+            if (stateChanged) {
                 // Make sure download is running
                 ensureDownload()
             }
@@ -464,6 +514,36 @@ object DownloadManager : OnSpiderListener {
             // Ensure download
             ensureDownload()
         }
+    }
+
+    fun stopDownloadWithoutStartingNext(gid: Long) {
+        val info = stopDownloadInternal(gid)
+        if (info != null) {
+            val list: List<DownloadInfo>? = getInfoListForLabel(info.label)
+            if (list != null) {
+                for (l in mDownloadInfoListeners) {
+                    l!!.onUpdate(info, list)
+                }
+            }
+        }
+    }
+
+    fun mergeFinishedUpgrade(oldGid: Long, newGid: Long) {
+        if (oldGid == newGid) return
+        val oldInfo = mAllInfoMap[oldGid]
+        val newInfo = mAllInfoMap[newGid]
+        if (newInfo != null && newInfo.label == null && oldInfo?.label != null) {
+            val dstList = getInfoListForLabel(oldInfo.label)
+            if (dstList != null) {
+                mDefaultInfoList.remove(newInfo)
+                newInfo.label = oldInfo.label
+                dstList.add(newInfo)
+                dstList.sortByDateDescending()
+                EhDB.putDownloadInfo(newInfo)
+            }
+        }
+        removeUpgradedOldGallery(oldGid)
+        ensureDownload()
     }
 
     fun stopCurrentDownload() {

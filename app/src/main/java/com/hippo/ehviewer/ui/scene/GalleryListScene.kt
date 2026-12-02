@@ -19,8 +19,9 @@ import android.animation.Animator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.DialogInterface
-import android.content.Intent
+import android.content.res.ColorStateList
 import android.content.res.Resources
+import android.graphics.Paint
 import android.net.Uri
 import android.os.Bundle
 import android.text.InputType
@@ -36,6 +37,8 @@ import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.ViewPropertyAnimator
 import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -75,8 +78,11 @@ import com.hippo.ehviewer.Settings
 import com.hippo.ehviewer.WindowInsetsAnimationHelper
 import com.hippo.ehviewer.client.EhClient
 import com.hippo.ehviewer.client.EhEngine
+import com.hippo.ehviewer.client.EhFilter
 import com.hippo.ehviewer.client.EhRequest
 import com.hippo.ehviewer.client.EhUtils
+import com.hippo.ehviewer.client.TitleSearchHelper
+import com.hippo.ehviewer.client.TitleTokenizer
 import com.hippo.ehviewer.client.data.GalleryInfo
 import com.hippo.ehviewer.client.data.ListUrlBuilder
 import com.hippo.ehviewer.client.data.ListUrlBuilder.Companion.MODE_SUBSCRIPTION
@@ -87,11 +93,11 @@ import com.hippo.ehviewer.client.parser.GalleryDetailUrlParser
 import com.hippo.ehviewer.client.parser.GalleryListParser
 import com.hippo.ehviewer.client.parser.GalleryPageUrlParser
 import com.hippo.ehviewer.dao.DownloadInfo
+import com.hippo.ehviewer.dao.Filter
 import com.hippo.ehviewer.dao.QuickSearch
 import com.hippo.ehviewer.download.DownloadManager
 import com.hippo.ehviewer.download.DownloadManager.DownloadInfoListener
 import com.hippo.ehviewer.ui.CommonOperations
-import com.hippo.ehviewer.ui.GalleryActivity
 import com.hippo.ehviewer.ui.dialog.SelectItemWithIconAdapter
 import com.hippo.ehviewer.widget.GalleryInfoContentHelper
 import com.hippo.ehviewer.widget.SearchBar
@@ -107,6 +113,7 @@ import com.hippo.util.toEpochMillis
 import com.hippo.util.withUIContext
 import com.hippo.view.BringOutTransition
 import com.hippo.view.ViewTransition
+import com.hippo.widget.AutoWrapLayout
 import com.hippo.widget.ContentLayout
 import com.hippo.widget.FabLayout
 import com.hippo.widget.FabLayout.OnClickFabListener
@@ -723,6 +730,17 @@ class GalleryListScene :
         startGalleryDetailScene(gi, view.findViewById(R.id.thumb))
     }
 
+    fun onItemDoubleClick(position: Int) {
+        val activity = mainActivity ?: return
+        val gi = mHelper?.getDataAtEx(position) ?: return
+        when (mDownloadManager.getDownloadState(gi.gid)) {
+            DownloadInfo.STATE_FINISH -> showTip(R.string.download_state_downloaded, LENGTH_SHORT)
+            DownloadInfo.STATE_DOWNLOAD -> showTip(R.string.download_state_downloading, LENGTH_SHORT)
+            DownloadInfo.STATE_WAIT -> showTip(R.string.download_state_wait, LENGTH_SHORT)
+            else -> CommonOperations.startDownload(activity, gi, false)
+        }
+    }
+
     private fun startGalleryDetailScene(gi: GalleryInfo, thumb: View? = null) {
         val args = Bundle()
         args.putString(GalleryDetailScene.KEY_ACTION, GalleryDetailScene.ACTION_GALLERY_INFO)
@@ -926,33 +944,28 @@ class GalleryListScene :
         }
         val gi = mHelper!!.getDataAtEx(position) ?: return true
         val downloaded = mDownloadManager.getDownloadState(gi.gid) != DownloadInfo.STATE_INVALID
-        val favourited = gi.favoriteSlot != -2
         val items = if (downloaded) {
             arrayOf<CharSequence>(
-                context.getString(R.string.read),
                 context.getString(R.string.delete_downloads),
-                context.getString(if (favourited) R.string.remove_from_favourites else R.string.add_to_favourites),
                 context.getString(R.string.download_move_dialog_title),
+                context.getString(R.string.filter_title_action),
             )
         } else {
             arrayOf<CharSequence>(
-                context.getString(R.string.read),
                 context.getString(R.string.download),
-                context.getString(if (favourited) R.string.remove_from_favourites else R.string.add_to_favourites),
+                context.getString(R.string.filter_title_action),
             )
         }
         val icons = if (downloaded) {
             intArrayOf(
-                R.drawable.v_book_open_x24,
                 R.drawable.v_delete_x24,
-                if (favourited) R.drawable.v_heart_broken_x24 else R.drawable.v_heart_x24,
                 R.drawable.v_folder_move_x24,
+                R.drawable.v_filter_dark_x24,
             )
         } else {
             intArrayOf(
-                R.drawable.v_book_open_x24,
                 R.drawable.v_download_x24,
-                if (favourited) R.drawable.v_heart_broken_x24 else R.drawable.v_heart_x24,
+                R.drawable.v_filter_dark_x24,
             )
         }
         AlertDialog.Builder(context)
@@ -964,72 +977,155 @@ class GalleryListScene :
                     icons,
                 ),
             ) { _: DialogInterface?, which: Int ->
-                when (which) {
-                    0 -> {
-                        val intent = Intent(activity, GalleryActivity::class.java)
-                        intent.action = GalleryActivity.ACTION_EH
-                        intent.putExtra(GalleryActivity.KEY_GALLERY_INFO, gi)
-                        startActivity(intent)
-                    }
-
-                    1 -> if (downloaded) {
-                        AlertDialog.Builder(context)
-                            .setTitle(R.string.download_remove_dialog_title)
-                            .setMessage(
-                                getString(
-                                    R.string.download_remove_dialog_message,
-                                    gi.title,
-                                ),
-                            )
-                            .setPositiveButton(android.R.string.ok) { _: DialogInterface?, _: Int ->
-                                // DownloadManager Actions
-                                mDownloadManager.deleteDownload(
-                                    gi.gid,
+                if (downloaded) {
+                    when (which) {
+                        0 -> {
+                            AlertDialog.Builder(context)
+                                .setTitle(R.string.download_remove_dialog_title)
+                                .setMessage(
+                                    getString(
+                                        R.string.download_remove_dialog_message,
+                                        gi.title,
+                                    ),
                                 )
-                            }
-                            .show()
-                    } else {
-                        // CommonOperations Actions
-                        CommonOperations.startDownload(activity, gi, false)
-                    }
-
-                    2 -> if (favourited) {
-                        // CommonOperations Actions
-                        CommonOperations.removeFromFavorites(
-                            activity,
-                            gi,
-                            RemoveFromFavoriteListener(context),
-                        )
-                    } else {
-                        // CommonOperations Actions
-                        CommonOperations.addToFavorites(
-                            activity,
-                            gi,
-                            AddToFavoriteListener(context),
-                            false,
-                        )
-                    }
-
-                    3 -> {
-                        val labelRawList = mDownloadManager.labelList
-                        val labelList: MutableList<String> = ArrayList(labelRawList.size + 1)
-                        labelList.add(getString(R.string.default_download_label_name))
-                        var i = 0
-                        val n = labelRawList.size
-                        while (i < n) {
-                            labelRawList[i].label?.let { labelList.add(it) }
-                            i++
+                                .setPositiveButton(android.R.string.ok) { _: DialogInterface?, _: Int ->
+                                    // DownloadManager Actions
+                                    mDownloadManager.deleteDownload(gi.gid)
+                                }
+                                .show()
                         }
-                        val labels = labelList.toTypedArray()
-                        val helper = MoveDialogHelper(labels, gi)
-                        AlertDialog.Builder(context)
-                            .setTitle(R.string.download_move_dialog_title)
-                            .setItems(labels, helper)
-                            .show()
+
+                        1 -> {
+                            val labelRawList = mDownloadManager.labelList
+                            val labelList: MutableList<String> = ArrayList(labelRawList.size + 1)
+                            labelList.add(getString(R.string.default_download_label_name))
+                            var i = 0
+                            val n = labelRawList.size
+                            while (i < n) {
+                                labelRawList[i].label?.let { labelList.add(it) }
+                                i++
+                            }
+                            val labels = labelList.toTypedArray()
+                            val helper = MoveDialogHelper(labels, gi)
+                            AlertDialog.Builder(context)
+                                .setTitle(R.string.download_move_dialog_title)
+                                .setItems(labels, helper)
+                                .show()
+                        }
+
+                        2 -> showTitleFilterDialog(gi)
+                    }
+                } else {
+                    when (which) {
+                        0 -> CommonOperations.startDownload(activity, gi, false)
+                        1 -> showTitleFilterDialog(gi)
                     }
                 }
             }.show()
         return true
+    }
+
+    private fun showTitleFilterDialog(gi: GalleryInfo) {
+        val context = context ?: return
+        val tokens = TitleTokenizer.tokenize(gi)
+        if (tokens.isEmpty()) {
+            showTip(R.string.error_unknown, LENGTH_SHORT)
+            return
+        }
+
+        val container = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            val pad = LayoutUtils.dp2pix(context, 16f)
+            setPadding(pad, pad, pad, pad)
+        }
+
+        val hintView = TextView(context).apply {
+            setText(R.string.filter_title_dialog_hint)
+            setPadding(0, 0, 0, LayoutUtils.dp2pix(context, 8f))
+        }
+        container.addView(
+            hintView,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ),
+        )
+
+        val wrapLayout = AutoWrapLayout(context)
+        val normalColor = context.theme.resolveColor(R.attr.tagBackgroundColor)
+        val blockedColor = context.theme.resolveColor(R.attr.tagGroupBackgroundColor)
+        val inflater = LayoutInflater.from(context)
+
+        fun updateChipAppearance(chip: TextView, token: String, blocked: Boolean) {
+            chip.backgroundTintList = ColorStateList.valueOf(if (blocked) blockedColor else normalColor)
+            if (blocked) {
+                chip.text = "✓ $token"
+                chip.paintFlags = chip.paintFlags or Paint.STRIKE_THRU_TEXT_FLAG
+            } else {
+                chip.text = token
+                chip.paintFlags = chip.paintFlags and Paint.STRIKE_THRU_TEXT_FLAG.inv()
+            }
+        }
+
+        var filterChanged = false
+        for (token in tokens) {
+            val chip = inflater.inflate(R.layout.item_gallery_tag, wrapLayout, false) as TextView
+            chip.isSingleLine = false
+            chip.maxLines = 3
+            chip.ellipsize = null
+            chip.isClickable = true
+            chip.isFocusable = true
+            updateChipAppearance(chip, token, EhFilter.hasTitleFilter(token))
+            chip.setOnClickListener {
+                if (EhFilter.hasTitleFilter(token)) {
+                    if (EhFilter.deleteTitleFilter(token)) {
+                        filterChanged = true
+                        updateChipAppearance(chip, token, false)
+                        showTip(R.string.filter_removed, LENGTH_SHORT)
+                    }
+                } else {
+                    val filter = Filter().apply {
+                        mode = EhFilter.MODE_TITLE
+                        text = token
+                    }
+                    if (EhFilter.addFilter(filter)) {
+                        filterChanged = true
+                        updateChipAppearance(chip, token, true)
+                        showTip(R.string.filter_added, LENGTH_SHORT)
+                    }
+                }
+            }
+            wrapLayout.addView(chip)
+        }
+
+        container.addView(
+            wrapLayout,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ),
+        )
+
+        val scrollView = ScrollView(context).apply {
+            addView(
+                container,
+                ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ),
+            )
+        }
+
+        AlertDialog.Builder(context)
+            .setTitle(R.string.filter_title_action)
+            .setView(scrollView)
+            .setPositiveButton(android.R.string.ok, null)
+            .setOnDismissListener {
+                if (filterChanged) {
+                    mHelper?.removeDataIf { it != null && !EhFilter.filterTitle(it) }
+                }
+            }
+            .show()
     }
 
     private fun showActionFab() {
@@ -1380,6 +1476,10 @@ class GalleryListScene :
         if (mHelper != null && mHelper!!.isCurrentTask(taskId)) {
             if (mUrlBuilder.isExcludeDownloaded) {
                 result.galleryInfoList.removeAll { mDownloadManager.containDownloadInfo(it.gid) }
+            }
+            val hasLiteralTitleFilter = (mUrlBuilder.mode == ListUrlBuilder.MODE_NORMAL || mUrlBuilder.mode == MODE_SUBSCRIPTION) &&
+                TitleSearchHelper.extractLiteralTitleTokens(mUrlBuilder.keyword).isNotEmpty()
+            if (mUrlBuilder.isExcludeDownloaded || hasLiteralTitleFilter) {
                 if (result.galleryInfoList.isEmpty() && !mIsTopList) {
                     val nextIndex = if (mHelper!!.lastRequestIsNext) result.next else result.prev
                     if (nextIndex != null && mHelper!!.canAutoSkipEmptyPage()) {
@@ -1435,30 +1535,6 @@ class GalleryListScene :
         override fun onFailure(e: Exception) {
             val scene = this@GalleryListScene
             scene.onGetGalleryListFailure(e, mTaskId)
-        }
-
-        override fun onCancel() {}
-    }
-
-    private class AddToFavoriteListener(context: Context) : EhCallback<GalleryListScene, Unit>(context) {
-        override fun onSuccess(result: Unit) {
-            showTip(R.string.add_to_favorite_success, LENGTH_SHORT)
-        }
-
-        override fun onFailure(e: Exception) {
-            showTip(R.string.add_to_favorite_failure, LENGTH_LONG)
-        }
-
-        override fun onCancel() {}
-    }
-
-    private class RemoveFromFavoriteListener(context: Context) : EhCallback<GalleryListScene, Unit>(context) {
-        override fun onSuccess(result: Unit) {
-            showTip(R.string.remove_from_favorite_success, LENGTH_SHORT)
-        }
-
-        override fun onFailure(e: Exception) {
-            showTip(R.string.remove_from_favorite_failure, LENGTH_LONG)
         }
 
         override fun onCancel() {}
@@ -1649,8 +1725,14 @@ class GalleryListScene :
     ) : GalleryAdapter(inflater, resources, recyclerView, type, true) {
         override fun getItemCount(): Int = mHelper?.size() ?: 0
 
+        override fun isDoubleClickEnabled(): Boolean = Settings.doubleClickDownload
+
         override fun onItemClick(view: View, position: Int) {
             this@GalleryListScene.onItemClick(view, position)
+        }
+
+        override fun onItemDoubleClick(view: View, position: Int) {
+            this@GalleryListScene.onItemDoubleClick(position)
         }
 
         override fun onItemLongClick(view: View, position: Int): Boolean = this@GalleryListScene.onItemLongClick(position)
@@ -1669,6 +1751,12 @@ class GalleryListScene :
             mExcludeDownloadedSkipCount = 0
         }
 
+        private fun getLiteralTitleTokens(): List<String> = if (mUrlBuilder.mode == ListUrlBuilder.MODE_NORMAL || mUrlBuilder.mode == MODE_SUBSCRIPTION) {
+            TitleSearchHelper.extractLiteralTitleTokens(mUrlBuilder.keyword)
+        } else {
+            emptyList()
+        }
+
         fun fetchPageForExcludeDownloadedSkip(taskId: Int, index: String, isNext: Boolean) {
             mExcludeDownloadedSkipCount++
             lastRequestIsNext = isNext
@@ -1680,7 +1768,7 @@ class GalleryListScene :
             request.setCallback(
                 GetGalleryListListener(context, taskId),
             )
-            request.setArgs(url)
+            request.setArgs(url, getLiteralTitleTokens())
             request.enqueue(this@GalleryListScene)
         }
 
@@ -1709,7 +1797,7 @@ class GalleryListScene :
             request.setCallback(
                 GetGalleryListListener(context, taskId),
             )
-            request.setArgs(url)
+            request.setArgs(url, getLiteralTitleTokens())
             request.enqueue(this@GalleryListScene)
         }
 

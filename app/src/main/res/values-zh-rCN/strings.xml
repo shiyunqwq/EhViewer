@@ -180,6 +180,7 @@
     <!-- Gallery Detail Scene -->
     <string name="download_upgradeable">可升级</string>
     <string name="download_upgrade_existed">目标画廊已存在，请删除后重试</string>
+    <string name="download_upgrade_merged">已与最新画廊版本合并</string>
     <string name="download_upgrade_service_failed">由于系统限制，无法从后台启动下载服务，请点击确定开始下载</string>
     <string name="read_from">从第 %d 页阅读</string>
     <plurals name="page_count">
@@ -212,6 +213,9 @@
     <string name="open_in_other_app">在其他应用中打开</string>
     <string name="filter_the_uploader">屏蔽上传者“%s”？</string>
     <string name="filter_added">已添加屏蔽项</string>
+    <string name="filter_removed">已移除屏蔽项</string>
+    <string name="filter_title_action">标题屏蔽</string>
+    <string name="filter_title_dialog_hint">点击分词即可添加或取消标题屏蔽</string>
     <string name="copy_trans">复制翻译</string>
     <string name="show_definition">查看定义</string>
     <string name="filter_the_tag">屏蔽标签“%s”？</string>
@@ -348,6 +352,7 @@
     <string name="download_update_check_message">将逐个检测当前标签下的画廊是否有新版本，画廊较多时可能需要一些时间，是否继续？</string>
     <string name="download_update_none">未发现可更新的画廊</string>
     <string name="download_update_check_done">检测完成：发现 %1$d 个可更新（%2$d 个失败）</string>
+    <string name="download_update_rate_limited">检测到访问频率限制，已自动停止检测以防 IP 封禁（已发现 %1$d 个更新）</string>
     <string name="download_duplicate_searching">正在筛选重复或相似标题…</string>
     <string name="download_duplicate_none">未发现重复标题的画廊</string>
     <string name="download_duplicate_found">找到 %2$d 组共 %1$d 个重复或相似画廊</string>
@@ -366,6 +371,7 @@
     <string name="download_sort_category_asc">画廊分类（升序）</string>
     <string name="download_sort_category_desc">画廊分类（降序）</string>
     <string name="download_sort_shuffle">随机排序</string>
+    <string name="download_sort_title_similarity">标题相似度</string>
     <string name="download_reset_reading_progress">重置阅读进度</string>
     <string name="reset_reading_progress_message">重置所有已下载画廊的阅读进度？</string>
     <!-- Download Fab Action -->
@@ -524,6 +530,8 @@
     <string name="settings_download_media_scan">允许媒体扫描</string>
     <string name="settings_download_media_scan_summary_on">请避免他人翻看您的图库应用</string>
     <string name="settings_download_media_scan_summary_off">大多数图库应用将不会显示下载目录中的图片</string>
+    <string name="settings_download_double_click_download">双击画廊快捷下载</string>
+    <string name="settings_download_double_click_download_summary">在画廊列表中双击画廊即可快速开始下载</string>
     <string name="settings_download_concurrency">并发下载数</string>
     <string name="settings_download_concurrency_summary">最多同时下载 %s 张图片</string>
     <string name="settings_download_download_delay">下载延时</string>

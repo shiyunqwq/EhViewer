@@ -20,16 +20,21 @@ import android.content.Context
 import android.content.Intent
 import androidx.core.content.ContextCompat
 import com.hippo.ehviewer.EhApplication.Companion.okHttpClient
+import com.hippo.ehviewer.client.EhEngine
 import com.hippo.ehviewer.client.EhRequestBuilder
 import com.hippo.ehviewer.client.EhUrl
 import com.hippo.ehviewer.client.EhUtils
-import com.hippo.ehviewer.client.data.GalleryDetail
+import com.hippo.ehviewer.client.data.GalleryInfo
 import com.hippo.ehviewer.client.parser.GalleryDetailParser
+import com.hippo.ehviewer.dao.DownloadInfo
 import com.hippo.ehviewer.spider.SpiderDen
 import com.hippo.ehviewer.spider.SpiderInfo
 import com.hippo.ehviewer.spider.SpiderQueen
+import com.hippo.ehviewer.spider.readFromCache
 import com.hippo.ehviewer.spider.readFromUniFile
+import com.hippo.ehviewer.spider.saveToCache
 import com.hippo.ehviewer.spider.saveToUniFile
+import com.hippo.unifile.UniFile
 import com.hippo.util.isAtLeastS
 import com.hippo.util.runSuspendCatching
 import com.hippo.util.withUIContext
@@ -43,11 +48,13 @@ object GalleryUpgradeHelper {
     // ---------------------------------------------------------------------
     sealed class UpgradeResult {
         data object Success : UpgradeResult()
+        data object Merged : UpgradeResult()
         data class ForegroundServiceNotAllowed(
             val intent: Intent,
-            val galleryDetail: GalleryDetail,
+            val galleryDetail: GalleryInfo,
             val label: String?,
             val time: Long,
+            val isMerge: Boolean = false,
         ) : UpgradeResult()
 
         data object Failed : UpgradeResult()
@@ -68,14 +75,16 @@ object GalleryUpgradeHelper {
         newGid: Long,
         newToken: String?,
     ): UpgradeResult {
-        val oldInfo = withUIContext { DownloadManager.getDownloadInfo(oldGid) }
+        val (oldInfo, existingNewInfo) = withUIContext {
+            DownloadManager.getDownloadInfo(oldGid) to DownloadManager.getDownloadInfo(newGid)
+        }
+
+        if (existingNewInfo != null) {
+            return mergeWithExistingGallery(context, oldGid, existingNewInfo)
+        }
+
         val label = oldInfo?.label
         val time = oldInfo?.time ?: -1L
-        val oldStartPage = SpiderDen.getGalleryDownloadDir(oldGid)
-            ?.findFile(SpiderQueen.SPIDER_INFO_FILENAME)
-            ?.let { readFromUniFile(it)?.startPage }
-            ?: 0
-
         val url = EhUrl.getGalleryDetailUrl(
             newGid,
             newToken,
@@ -89,6 +98,14 @@ object GalleryUpgradeHelper {
             okHttpClient.newCall(request).executeAsync().use { response ->
                 val body = response.body.string()
                 val result = GalleryDetailParser.parse(body)
+                val oldQueen = withUIContext {
+                    SpiderQueen.getActiveSpiderQueen(oldGid)
+                }
+                oldQueen?.flushSpiderInfoNow()
+                withUIContext {
+                    DownloadManager.stopDownloadWithoutStartingNext(oldGid)
+                }
+                val oldStartPage = readStartPage(oldGid)
                 val maxPageIndex = (result.pages - 1).coerceAtLeast(0)
                 val spiderInfo = SpiderInfo(
                     result.gid,
@@ -112,6 +129,8 @@ object GalleryUpgradeHelper {
                         return UpgradeResult.Failed
                     }
                 spiderInfo.saveToUniFile(spiderInfoFile)
+                spiderInfo.saveToCache()
+                DownloadUpdateChecker.removeOutdated(context, oldGid)
 
                 val intent = Intent(context, DownloadService::class.java).apply {
                     action = DownloadService.ACTION_START
@@ -143,6 +162,196 @@ object GalleryUpgradeHelper {
             UpgradeResult.Failed
         }
     }
+
+    private suspend fun mergeWithExistingGallery(
+        context: Context,
+        oldGid: Long,
+        existingNewInfo: DownloadInfo,
+    ): UpgradeResult {
+        val newGid = existingNewInfo.gid
+        if (oldGid == newGid) {
+            DownloadUpdateChecker.removeOutdated(context, oldGid)
+            return UpgradeResult.Merged
+        }
+
+        val (oldQueen, finishedNewQueen) = withUIContext {
+            SpiderQueen.getActiveSpiderQueen(oldGid) to
+                if (existingNewInfo.state == DownloadInfo.STATE_FINISH) SpiderQueen.getActiveSpiderQueen(newGid) else null
+        }
+        oldQueen?.flushSpiderInfoNow()
+        finishedNewQueen?.flushSpiderInfoNow()
+        val oldStartPage = readStartPage(oldGid)
+
+        if (existingNewInfo.state == DownloadInfo.STATE_FINISH) {
+            val newDir = SpiderDen.getGalleryDownloadDir(newGid)
+            val newSpiderFile = newDir?.findFile(SpiderQueen.SPIDER_INFO_FILENAME)
+            val newSpiderInfo = newSpiderFile?.let { readFromUniFile(it) } ?: readFromCache(newGid)
+            if (newSpiderInfo != null) {
+                val maxPageIndex = (newSpiderInfo.pages - 1).coerceAtLeast(0)
+                val mergedStart = maxOf(newSpiderInfo.startPage, oldStartPage).coerceIn(0, maxPageIndex)
+                if (mergedStart != newSpiderInfo.startPage) {
+                    newSpiderInfo.startPage = mergedStart
+                    newSpiderFile?.let { newSpiderInfo.saveToUniFile(it) }
+                    newSpiderInfo.saveToCache()
+                }
+            }
+            withUIContext {
+                DownloadManager.mergeFinishedUpgrade(oldGid, newGid)
+            }
+            DownloadUpdateChecker.removeOutdated(context, oldGid)
+            return UpgradeResult.Merged
+        }
+
+        // Latest gallery is in download list but not yet finished: stop both, merge state/pages, and resume latest.
+        val newQueen = withUIContext {
+            SpiderQueen.getActiveSpiderQueen(newGid)
+        }
+        newQueen?.flushSpiderInfoNow()
+        withUIContext {
+            DownloadManager.stopDownloadWithoutStartingNext(oldGid)
+            DownloadManager.stopDownloadWithoutStartingNext(newGid)
+        }
+
+        val refreshedOldStart = readStartPage(oldGid)
+        var newDir = SpiderDen.getGalleryDownloadDir(newGid)
+        var newSpiderFile = newDir?.findFile(SpiderQueen.SPIDER_INFO_FILENAME)
+        var newSpiderInfo = newSpiderFile?.let { readFromUniFile(it) } ?: readFromCache(newGid)
+
+        if (newSpiderInfo == null || newSpiderInfo.pages <= 0 || newDir == null) {
+            val detail = runSuspendCatching {
+                val url = EhUrl.getGalleryDetailUrl(
+                    newGid,
+                    existingNewInfo.token,
+                    0,
+                    false,
+                    SpiderQueen.GET_FULL_HASH,
+                )
+                val request = EhRequestBuilder(url, EhUrl.referer).build()
+                okHttpClient.newCall(request).executeAsync().use { response ->
+                    val body = response.body.string()
+                    val parsed = GalleryDetailParser.parse(body)
+                    val info = SpiderInfo(parsed.gid, parsed.token, parsed.pages)
+                    SpiderQueen.readPreviews(body, 0, info)
+                    parsed to info
+                }
+            }.getOrElse { e ->
+                if (e is CancellationException) throw e
+                e.printStackTrace()
+                return UpgradeResult.Failed
+            }
+            newSpiderInfo = detail.second
+            if (newDir == null) {
+                val dirName = FileUtils.sanitizeFilename("${detail.first.gid}-${EhUtils.getSuitableTitle(detail.first)}")
+                newDir = SpiderDen.perSafeDownloadDir(newGid, dirName) ?: return UpgradeResult.Failed
+            }
+            newSpiderFile = newDir.createFile(SpiderQueen.SPIDER_INFO_FILENAME) ?: return UpgradeResult.Failed
+        } else if (newSpiderFile == null) {
+            newSpiderFile = newDir.createFile(SpiderQueen.SPIDER_INFO_FILENAME) ?: return UpgradeResult.Failed
+        }
+
+        val maxPageIndex = (newSpiderInfo.pages - 1).coerceAtLeast(0)
+        newSpiderInfo.startPage = maxOf(newSpiderInfo.startPage, refreshedOldStart).coerceIn(0, maxPageIndex)
+
+        val existingUpgradeFrom = newSpiderInfo.upgradeFrom
+        val attachUpgradeFromToService: Long
+        if (existingUpgradeFrom == null || existingUpgradeFrom == oldGid) {
+            newSpiderInfo.upgradeFrom = oldGid
+            newSpiderInfo.saveToUniFile(newSpiderFile)
+            newSpiderInfo.saveToCache()
+            attachUpgradeFromToService = oldGid
+        } else {
+            // Latest gallery is already upgrading from another older gallery: copy matching pages from oldGid immediately.
+            copyMatchedPagesFromOldGallery(oldGid, newDir, existingNewInfo, newSpiderInfo)
+            newSpiderInfo.saveToUniFile(newSpiderFile)
+            newSpiderInfo.saveToCache()
+            withUIContext {
+                DownloadManager.mergeFinishedUpgrade(oldGid, newGid)
+            }
+            attachUpgradeFromToService = -1L
+        }
+
+        DownloadUpdateChecker.removeOutdated(context, oldGid)
+
+        val intent = Intent(context, DownloadService::class.java).apply {
+            action = DownloadService.ACTION_START
+            putExtra(DownloadService.KEY_LABEL, existingNewInfo.label)
+            putExtra(DownloadService.KEY_GALLERY_INFO, existingNewInfo)
+            putExtra(DownloadService.KEY_TIME, existingNewInfo.time)
+            if (attachUpgradeFromToService > 0L) {
+                putExtra(DownloadService.KEY_UPGRADE_FROM, attachUpgradeFromToService)
+            }
+        }
+        return try {
+            ContextCompat.startForegroundService(context, intent)
+            UpgradeResult.Merged
+        } catch (e: Throwable) {
+            if (isAtLeastS && e is ForegroundServiceStartNotAllowedException) {
+                UpgradeResult.ForegroundServiceNotAllowed(
+                    intent,
+                    existingNewInfo,
+                    existingNewInfo.label,
+                    existingNewInfo.time,
+                    isMerge = true,
+                )
+            } else {
+                e.printStackTrace()
+                UpgradeResult.Failed
+            }
+        }
+    }
+
+    private suspend fun copyMatchedPagesFromOldGallery(
+        oldGid: Long,
+        newDir: UniFile,
+        newGalleryInfo: DownloadInfo,
+        newSpiderInfo: SpiderInfo,
+    ) {
+        val oldDir = SpiderDen.getGalleryDownloadDir(oldGid)?.takeIf { it.isDirectory } ?: return
+        val oldSpiderFile = oldDir.findFile(SpiderQueen.SPIDER_INFO_FILENAME)
+        val oldSpiderInfo = oldSpiderFile?.let { readFromUniFile(it) } ?: readFromCache(oldGid) ?: return
+        if (oldSpiderInfo.pTokenMap.isEmpty()) return
+
+        if (newSpiderInfo.pTokenMap.size != newSpiderInfo.pages && !newSpiderInfo.token.isNullOrEmpty() && EhUtils.isMPVAvailable) {
+            runSuspendCatching {
+                EhEngine.getPTokenFromMultiPageViewer(
+                    newSpiderInfo.gid,
+                    newSpiderInfo.token!!,
+                    SpiderQueen.GET_FULL_HASH,
+                ).forEachIndexed { index, pToken ->
+                    newSpiderInfo.pTokenMap[index] = pToken
+                }
+            }
+        }
+        if (oldSpiderInfo.pTokenMap.size != oldSpiderInfo.pages && !oldSpiderInfo.token.isNullOrEmpty() && EhUtils.isMPVAvailable) {
+            runSuspendCatching {
+                EhEngine.getPTokenFromMultiPageViewer(
+                    oldSpiderInfo.gid,
+                    oldSpiderInfo.token!!,
+                    SpiderQueen.GET_FULL_HASH,
+                ).forEachIndexed { index, pToken ->
+                    oldSpiderInfo.pTokenMap[index] = pToken
+                }
+            }
+        }
+
+        val oldHashMap = oldSpiderInfo.pTokenMap.entries.associateBy({ it.value }, { it.key })
+        val den = SpiderDen(newGalleryInfo).apply {
+            downloadDir = newDir
+            mode = SpiderQueen.MODE_DOWNLOAD
+        }
+        for (index in 0 until newSpiderInfo.pages) {
+            if (SpiderDen.findImageFile(newDir, index) != null) continue
+            val pToken = newSpiderInfo.pTokenMap[index] ?: continue
+            val oldIndex = oldHashMap[pToken] ?: oldHashMap[pToken.take(10)] ?: continue
+            den.copyFromUniFileToDownloadDir(oldDir, oldIndex, index)
+        }
+    }
+
+    private fun readStartPage(gid: Long): Int = SpiderDen.getGalleryDownloadDir(gid)
+        ?.findFile(SpiderQueen.SPIDER_INFO_FILENAME)
+        ?.let { readFromUniFile(it)?.startPage }
+        ?: readFromCache(gid)?.startPage
+        ?: 0
 
     fun cleanupFailedUpgrade(newGid: Long) {
         runCatching {

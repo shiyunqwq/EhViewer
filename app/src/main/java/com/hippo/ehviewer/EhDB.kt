@@ -20,6 +20,7 @@ import android.net.Uri
 import androidx.paging.PagingSource
 import androidx.room.Room.databaseBuilder
 import com.hippo.ehviewer.EhApplication.Companion.ehDatabase
+import com.hippo.ehviewer.client.TitleSearchHelper
 import com.hippo.ehviewer.client.data.GalleryInfo
 import com.hippo.ehviewer.dao.BasicDao
 import com.hippo.ehviewer.dao.BookmarkInfo
@@ -160,8 +161,14 @@ object EhDB {
 
     fun searchLocalFavorites(query: String): List<GalleryInfo> = accessDb {
         val dao = db.localFavoritesDao()
-        val list = dao.list("%$query%")
-        ArrayList<GalleryInfo>(list)
+        val list = dao.list()
+        val tokens = TitleSearchHelper.extractLiteralTitleTokens(query)
+        val filtered = if (tokens.isNotEmpty()) {
+            list.filter { TitleSearchHelper.matchesAllTokens(it, tokens) }
+        } else {
+            list.filter { TitleSearchHelper.matchesTitle(it, query) }
+        }
+        ArrayList<GalleryInfo>(filtered)
     }
 
     fun removeLocalFavorites(gid: Long) = accessDb {

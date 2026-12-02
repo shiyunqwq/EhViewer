@@ -179,6 +179,7 @@
     <!-- Gallery Detail Scene -->
     <string name="download_upgradeable">可升級</string>
     <string name="download_upgrade_existed">目標圖庫已存在，請刪除後重試</string>
+    <string name="download_upgrade_merged">已與最新圖庫版本合併</string>
     <string name="download_upgrade_service_failed">由於系統限制，無法從後臺啟動下載服務，請點選確定開始下載</string>
     <string name="read_from">從第 %d 頁閱讀</string>
     <plurals name="page_count">
@@ -210,6 +211,9 @@
     <string name="open_in_other_app">在其他應用程式中開啟</string>
     <string name="filter_the_uploader">把上傳者“%s”加入濾除列表?</string>
     <string name="filter_added">已經新增篩選條件</string>
+    <string name="filter_removed">已移除篩選條件</string>
+    <string name="filter_title_action">標題屏蔽</string>
+    <string name="filter_title_dialog_hint">點擊分詞即可新增或取消標題屏蔽</string>
     <string name="copy_trans">複製翻譯</string>
     <string name="show_definition">檢視定義</string>
     <string name="filter_the_tag">隱藏標籤“%s”？</string>
@@ -346,6 +350,7 @@
     <string name="download_update_check_message">將逐個檢測目前標籤下的圖庫是否有新版本，圖庫較多時可能需要一些時間，是否繼續？</string>
     <string name="download_update_none">未發現可更新的圖庫</string>
     <string name="download_update_check_done">檢測完成：發現 %1$d 個可更新（%2$d 個失敗）</string>
+    <string name="download_update_rate_limited">偵測到存取頻率限制，已自動停止檢測以防 IP 封鎖（已發現 %1$d 個更新）</string>
     <string name="download_duplicate_searching">正在篩選重複或相似標題…</string>
     <string name="download_duplicate_none">未發現重複標題的圖庫</string>
     <string name="download_duplicate_found">找到 %2$d 組共 %1$d 個重複或相似圖庫</string>
@@ -364,6 +369,7 @@
     <string name="download_sort_category_asc">圖庫分類（遞增）</string>
     <string name="download_sort_category_desc">圖庫分類（遞減）</string>
     <string name="download_sort_shuffle">隨機排序</string>
+    <string name="download_sort_title_similarity">標題相似度</string>
     <string name="download_reset_reading_progress">重置閱讀進度</string>
     <string name="reset_reading_progress_message">重置所有已下載圖庫的閱讀進度？</string>
     <!-- Download Fab Action -->
@@ -498,6 +504,8 @@
     <string name="settings_download_media_scan">允許其他程式進行媒體掃描</string>
     <string name="settings_download_media_scan_summary_on">請別讓別人看到你的相簿</string>
     <string name="settings_download_media_scan_summary_off">大部分相簿軟體將會忽略顯示下載路徑中的影像</string>
+    <string name="settings_download_double_click_download">雙擊圖庫快速下載</string>
+    <string name="settings_download_double_click_download_summary">在圖庫列表中雙擊圖庫即可快速開始下載</string>
     <string name="settings_download_concurrency">同時多重下載</string>
     <string name="settings_download_concurrency_summary">最多同時下載 %s 張圖片</string>
     <string name="settings_download_download_delay">下載延時</string>

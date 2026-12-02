@@ -225,6 +225,8 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
                 mFinishedPages.lazySet(0)
             }
             mWorkerScope.enterDownloadMode()
+        } else if (!intoDownloadMode && downloadMode) {
+            mWorkerScope.exitDownloadMode()
         }
         downloadMode = intoDownloadMode
     }
@@ -553,6 +555,14 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
         mSpiderInfo.saveToCache()
     }
 
+    fun flushSpiderInfoNow() {
+        runCatching {
+            writeSpiderInfoToLocal()
+        }.onFailure {
+            it.printStackTrace()
+        }
+    }
+
     private fun isStateDone(state: Int): Boolean = state == STATE_FINISHED || state == STATE_FAILED
 
     fun updatePageState(index: Int, @State state: Int, error: String? = null) {
@@ -578,7 +588,13 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
         } else if (state == STATE_FINISHED) {
             notifyPageSuccess(index)
         }
-        if (mDownloadedPages.get() == size) notifyAllPageDownloaded()
+        if (mDownloadedPages.get() == size) {
+            if (mFinishedPages.get() < size && mDownloadReference > 0 && mWorkerScope.isInDownloadMode()) {
+                mWorkerScope.scheduleRetryFailedPages()
+            } else {
+                notifyAllPageDownloaded()
+            }
+        }
     }
 
     @IntDef(MODE_READ, MODE_DOWNLOAD)
@@ -609,7 +625,82 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
         private val mDownloadDelay = Settings.downloadDelay.milliseconds
         private val downloadTimeout = Settings.downloadTimeout.seconds
         private var lastRequestTime = TimeSource.Monotonic.markNow()
+
+        @Volatile
         private var isDownloadMode = false
+        private val mRetryLock = Any()
+        private var mRetryJob: Job? = null
+        private var mRetryRound = 0
+        private var mLastRetryFinished = -1
+
+        fun isInDownloadMode(): Boolean = isDownloadMode
+
+        @Synchronized
+        fun exitDownloadMode() {
+            isDownloadMode = false
+            synchronized(mRetryLock) {
+                mRetryJob?.cancel()
+                mRetryJob = null
+                mRetryRound = 0
+                mLastRetryFinished = -1
+            }
+        }
+
+        fun scheduleRetryFailedPages() {
+            synchronized(mRetryLock) {
+                if (mRetryJob?.isActive == true) return
+                mRetryJob = launch {
+                    val currentFinished = mFinishedPages.get()
+                    if (currentFinished > mLastRetryFinished) {
+                        mRetryRound = 0
+                        mLastRetryFinished = currentFinished
+                    } else {
+                        mRetryRound++
+                    }
+                    val delayMs = minOf(30_000L, 3_000L * (1L shl mRetryRound.coerceAtMost(4)))
+                    delay(delayMs)
+                    if (mDownloadReference <= 0 || !isDownloadMode) return@launch
+
+                    showKeyLock.withLock {
+                        showKey = null
+                    }
+
+                    val failedIndices = ArrayList<Int>()
+                    synchronized(mPageStateLock) {
+                        for (i in 0 until size) {
+                            if (mPageStateArray[i] == STATE_FAILED) {
+                                mPageStateArray[i] = STATE_NONE
+                                failedIndices.add(i)
+                            }
+                        }
+                        if (failedIndices.isNotEmpty()) {
+                            mDownloadedPages.addAndGet(-failedIndices.size)
+                        }
+                    }
+
+                    if (failedIndices.isEmpty()) {
+                        if (mFinishedPages.get() == size && mDownloadedPages.get() == size) {
+                            notifyAllPageDownloaded()
+                        }
+                        return@launch
+                    }
+
+                    val prevJobs = synchronized(mFetcherJobMap) {
+                        failedIndices.mapNotNull { mFetcherJobMap[it] }
+                    }
+                    prevJobs.forEach { it.join() }
+                    if (mDownloadReference <= 0 || !isDownloadMode) return@launch
+
+                    synchronized(mFetcherJobMap) {
+                        for (index in failedIndices) {
+                            if (mFetcherJobMap[index]?.isActive != true) {
+                                doLaunchDownloadJob(index, false)
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
         fun cancelDecode(index: Int) {
             decoder.cancel(index)
@@ -623,12 +714,20 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
         @Synchronized
         fun enterDownloadMode() {
             if (isDownloadMode) return
-            updateRAList((0 until size).toList())
             isDownloadMode = true
+            updateRAListInternal((0 until size).toList())
         }
 
         fun updateRAList(list: List<Int>, cancelBounds: Pair<Int, Int> = 0 to Int.MAX_VALUE, preload: Boolean = false) {
             if (isDownloadMode) return
+            updateRAListInternal(list, cancelBounds, preload)
+        }
+
+        private fun updateRAListInternal(
+            list: List<Int>,
+            cancelBounds: Pair<Int, Int> = 0 to Int.MAX_VALUE,
+            preload: Boolean = false,
+        ) {
             synchronized(mFetcherJobMap) {
                 mFetcherJobMap.forEach { (i, job) ->
                     if (i < cancelBounds.first || i > cancelBounds.second) {
@@ -644,6 +743,12 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
         }
 
         fun clearRAList() {
+            synchronized(mRetryLock) {
+                mRetryJob?.cancel()
+                mRetryJob = null
+                mRetryRound = 0
+                mLastRetryFinished = -1
+            }
             synchronized(mFetcherJobMap) {
                 mFetcherJobMap.forEach { (_, job) ->
                     job.cancel()
@@ -984,6 +1089,8 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
         fun reset(gid: Long) {
             sQueenMap[gid]?.resetStates()
         }
+
+        fun getActiveSpiderQueen(gid: Long): SpiderQueen? = sQueenMap[gid]
 
         private fun check509(url: String) {
             if (URL_509_PATTERN in url) throw QuotaExceededException()

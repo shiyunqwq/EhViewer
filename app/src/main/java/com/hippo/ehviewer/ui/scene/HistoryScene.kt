@@ -24,6 +24,7 @@ import android.text.TextUtils
 import android.view.LayoutInflater
 import android.view.MenuItem
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.TextView
@@ -257,6 +258,16 @@ class HistoryScene : ToolbarScene() {
         return true
     }
 
+    fun onItemDoubleClick(gi: GalleryInfo) {
+        val activity = mainActivity ?: return
+        when (mDownloadManager.getDownloadState(gi.gid)) {
+            DownloadInfo.STATE_FINISH -> showTip(R.string.download_state_downloaded, LENGTH_SHORT)
+            DownloadInfo.STATE_DOWNLOAD -> showTip(R.string.download_state_downloading, LENGTH_SHORT)
+            DownloadInfo.STATE_WAIT -> showTip(R.string.download_state_wait, LENGTH_SHORT)
+            else -> CommonOperations.startDownload(activity, gi, false)
+        }
+    }
+
     fun onItemLongClick(gi: GalleryInfo): Boolean {
         val context = requireContext()
         val activity = mainActivity ?: return false
@@ -436,6 +447,10 @@ class HistoryScene : ToolbarScene() {
         private val mInflater: LayoutInflater = layoutInflater
         private val mListThumbWidth: Int
         private val mListThumbHeight: Int
+        private val mDoubleTapTimeout = ViewConfiguration.getDoubleTapTimeout().toLong()
+        private var mPendingClickRunnable: Runnable? = null
+        private var mPendingClickView: View? = null
+        private var mPendingClickGid: Long = -1L
 
         init {
             @SuppressLint("InflateParams")
@@ -489,8 +504,53 @@ class HistoryScene : ToolbarScene() {
                 holder.thumb,
                 TransitionNameFactory.getThumbTransitionName(gi.gid),
             )
-            holder.card.setOnClickListener { onItemClick(holder.itemView, gi) }
-            holder.card.setOnLongClickListener { onItemLongClick(gi) }
+            holder.card.setOnClickListener {
+                if (!Settings.doubleClickDownload) {
+                    cancelPendingClick()
+                    onItemClick(holder.itemView, gi)
+                    return@setOnClickListener
+                }
+                if (mPendingClickRunnable != null && mPendingClickGid == gi.gid) {
+                    cancelPendingClick()
+                    onItemDoubleClick(gi)
+                } else {
+                    cancelPendingClick()
+                    val runnable = Runnable {
+                        mPendingClickRunnable = null
+                        mPendingClickView = null
+                        mPendingClickGid = -1L
+                        onItemClick(holder.itemView, gi)
+                    }
+                    mPendingClickRunnable = runnable
+                    mPendingClickView = holder.card
+                    mPendingClickGid = gi.gid
+                    holder.card.postDelayed(runnable, mDoubleTapTimeout)
+                }
+            }
+            holder.card.setOnLongClickListener {
+                cancelPendingClick()
+                onItemLongClick(gi)
+            }
+        }
+
+        private fun cancelPendingClick() {
+            val runnable = mPendingClickRunnable ?: return
+            mPendingClickView?.removeCallbacks(runnable)
+            mPendingClickRunnable = null
+            mPendingClickView = null
+            mPendingClickGid = -1L
+        }
+
+        override fun onViewRecycled(holder: HistoryHolder) {
+            super.onViewRecycled(holder)
+            if (mPendingClickView === holder.card) {
+                cancelPendingClick()
+            }
+        }
+
+        override fun onDetachedFromRecyclerView(recyclerView: RecyclerView) {
+            super.onDetachedFromRecyclerView(recyclerView)
+            cancelPendingClick()
         }
     }
 

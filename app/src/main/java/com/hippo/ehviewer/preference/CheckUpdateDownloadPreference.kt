@@ -24,7 +24,6 @@ import androidx.appcompat.app.AlertDialog
 import com.google.android.material.snackbar.Snackbar
 import com.hippo.ehviewer.GetText
 import com.hippo.ehviewer.R
-import com.hippo.ehviewer.dao.DownloadInfo
 import com.hippo.ehviewer.download.DownloadManager
 import com.hippo.ehviewer.download.DownloadUpdateChecker
 import com.hippo.ehviewer.download.GalleryUpgradeHelper
@@ -80,69 +79,69 @@ class CheckUpdateDownloadPreference(
             val failedCount = AtomicInteger(0)
             var total = 0
             var cancelled = false
+            var rateLimited = false
+            val foundCount = AtomicInteger(0)
             try {
                 val downloadList = withUIContext {
-                    DownloadManager.allDownloadInfoList.filter {
-                        it.state != DownloadInfo.STATE_WAIT && it.state != DownloadInfo.STATE_DOWNLOAD
-                    }
+                    ArrayList(DownloadManager.allDownloadInfoList)
                 }
                 total = downloadList.size
                 if (total == 0) {
                     return@launch
                 }
-                val queuedGids = ConcurrentHashMap.newKeySet<Long>()
+                val processedOldGids = ConcurrentHashMap.newKeySet<Long>()
                 val checkResult = DownloadUpdateChecker.check(
                     context = appContext,
                     infos = downloadList,
                     onFoundUpdate = { oldGid, latestGid, latestToken ->
-                        if (latestGid != oldGid && queuedGids.add(latestGid)) {
-                            val alreadyDownloaded = withUIContext {
-                                DownloadManager.containDownloadInfo(latestGid)
-                            }
-                            if (!alreadyDownloaded) {
-                                when (
-                                    val result = GalleryUpgradeHelper.upgradeGallery(
-                                        appContext,
-                                        oldGid,
-                                        latestGid,
-                                        latestToken,
-                                    )
-                                ) {
-                                    is GalleryUpgradeHelper.UpgradeResult.Success -> {
-                                        updatedCount.incrementAndGet()
-                                    }
+                        if (latestGid != oldGid && processedOldGids.add(oldGid)) {
+                            when (
+                                val result = GalleryUpgradeHelper.upgradeGallery(
+                                    appContext,
+                                    oldGid,
+                                    latestGid,
+                                    latestToken,
+                                )
+                            ) {
+                                is GalleryUpgradeHelper.UpgradeResult.Success,
+                                is GalleryUpgradeHelper.UpgradeResult.Merged,
+                                -> {
+                                    updatedCount.incrementAndGet()
+                                }
 
-                                    is GalleryUpgradeHelper.UpgradeResult.ForegroundServiceNotAllowed -> {
-                                        withUIContext {
-                                            DownloadManager.startDownload(
-                                                result.galleryDetail,
-                                                result.label,
-                                                result.time,
-                                                oldGid,
-                                            )
-                                        }
-                                        updatedCount.incrementAndGet()
+                                is GalleryUpgradeHelper.UpgradeResult.ForegroundServiceNotAllowed -> {
+                                    withUIContext {
+                                        DownloadManager.startDownload(
+                                            result.galleryDetail,
+                                            result.label,
+                                            result.time,
+                                            oldGid,
+                                        )
                                     }
+                                    updatedCount.incrementAndGet()
+                                }
 
-                                    is GalleryUpgradeHelper.UpgradeResult.Failed -> {
-                                        queuedGids.remove(latestGid)
-                                        failedCount.incrementAndGet()
-                                    }
+                                is GalleryUpgradeHelper.UpgradeResult.Failed -> {
+                                    processedOldGids.remove(oldGid)
+                                    failedCount.incrementAndGet()
                                 }
                             }
                         }
                     },
-                    onProgress = { checked, totalCount, foundCount ->
+                    onProgress = { checked, totalCount, found ->
+                        foundCount.set(found)
                         withUIContext {
                             progressText.text = GetText.getString(
                                 R.string.settings_download_check_update_progress,
                                 checked,
                                 totalCount,
-                                foundCount,
+                                found,
                             )
                         }
                     },
                 )
+                rateLimited = checkResult.rateLimited
+                foundCount.set(checkResult.found)
                 failedCount.addAndGet(checkResult.failed)
             } catch (e: CancellationException) {
                 cancelled = true
@@ -159,6 +158,7 @@ class CheckUpdateDownloadPreference(
                     val msg = when {
                         total == 0 -> GetText.getString(R.string.settings_download_check_update_empty)
                         cancelled -> GetText.getString(R.string.settings_download_check_update_cancelled, updated)
+                        rateLimited -> GetText.getString(R.string.download_update_rate_limited, foundCount.get())
                         updated > 0 -> GetText.getString(R.string.settings_download_check_update_found, updated)
                         failed > 0 -> GetText.getString(R.string.settings_download_check_update_done_with_errors, failed)
                         else -> GetText.getString(R.string.settings_download_check_update_none)

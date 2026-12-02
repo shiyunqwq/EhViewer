@@ -25,8 +25,6 @@ import android.database.sqlite.SQLiteOpenHelper;
 import android.text.TextUtils;
 import android.util.Log;
 
-import com.hippo.util.SqlUtils;
-
 import java.util.LinkedList;
 import java.util.List;
 
@@ -62,7 +60,7 @@ public final class SearchDatabase {
         sb.append("SELECT * FROM ").append(TABLE_SUGGESTIONS);
         if (!TextUtils.isEmpty(prefix)) {
             sb.append(" WHERE ").append(COLUMN_QUERY).append(" LIKE '")
-                    .append(SqlUtils.sqlEscapeString(prefix)).append("%'");
+                    .append(escapeLikePattern(prefix)).append("%' ESCAPE '\\'");
         }
         sb.append(" ORDER BY ").append(COLUMN_DATE).append(" DESC")
                 .append(" LIMIT ").append(limit);
@@ -84,6 +82,21 @@ public final class SearchDatabase {
         } catch (SQLException e) {
             return new String[0];
         }
+    }
+
+    private static String escapeLikePattern(String value) {
+        StringBuilder sb = new StringBuilder(value.length());
+        int length = value.length();
+        for (int i = 0; i < length; i++) {
+            char c = value.charAt(i);
+            if (c == '\\' || c == '%' || c == '_') {
+                sb.append('\\');
+            } else if (c == '\'') {
+                sb.append('\'');
+            }
+            sb.append(c);
+        }
+        return sb.toString();
     }
 
     public void addQuery(final String query) {

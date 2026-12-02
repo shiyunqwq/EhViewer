@@ -171,6 +171,7 @@ object EhEngine {
         list: MutableList<GalleryInfo>,
         url: String,
         filter: Boolean,
+        literalTitleTokens: List<String> = emptyList(),
     ) {
         // Filter title and uploader
         if (filter) {
@@ -179,6 +180,7 @@ object EhEngine {
         var hasTags = false
         var hasPages = false
         var hasRated = false
+        var hasMissingTitleJpn = false
         for (gi in list) {
             if (gi.simpleTags != null) {
                 hasTags = true
@@ -189,26 +191,42 @@ object EhEngine {
             if (gi.rated) {
                 hasRated = true
             }
+            if (gi.titleJpn == null) {
+                hasMissingTitleJpn = true
+            }
         }
-        val needApi = (filter && sEhFilter.needTags() && !hasTags) || (Settings.showGalleryPages && !hasPages) || hasRated
+        val needBothTitles = (filter && sEhFilter.needTitles()) || literalTitleTokens.isNotEmpty()
+        val needApi = (filter && sEhFilter.needTags() && !hasTags) ||
+            (needBothTitles && hasMissingTitleJpn) ||
+            (Settings.showGalleryPages && !hasPages) ||
+            hasRated
         if (needApi) {
             fillGalleryListByApi(list, url)
         }
 
-        // Filter tag
+        // Filter tag and re-filter title (now with titleJpn populated via API)
         if (filter) {
             // Thumbnail mode need filter uploader again
             list.removeAll {
-                !sEhFilter.filterUploader(it) || !sEhFilter.filterTag(it) || !sEhFilter.filterTagNamespace(it)
+                !sEhFilter.filterTitle(it) ||
+                    !sEhFilter.filterUploader(it) ||
+                    !sEhFilter.filterTag(it) ||
+                    !sEhFilter.filterTagNamespace(it)
             }
+        }
+        if (literalTitleTokens.isNotEmpty()) {
+            list.removeAll { !TitleSearchHelper.matchesAllTokens(it, literalTitleTokens) }
         }
     }
 
-    suspend fun getGalleryList(url: String): GalleryListParser.Result {
+    suspend fun getGalleryList(
+        url: String,
+        literalTitleTokens: List<String> = emptyList(),
+    ): GalleryListParser.Result {
         val referer = EhUrl.referer
         Log.d(TAG, url)
         return EhRequestBuilder(url, referer).executeAndParsingWith(GalleryListParser::parse)
-            .apply { fillGalleryList(galleryInfoList, url, true) }
+            .apply { fillGalleryList(galleryInfoList, url, true, literalTitleTokens) }
     }
 
     suspend fun fillGalleryListByApi(
@@ -358,11 +376,12 @@ object EhEngine {
 
     suspend fun getFavorites(
         url: String,
+        literalTitleTokens: List<String> = emptyList(),
     ): FavoritesParser.Result {
         val referer = EhUrl.referer
         Log.d(TAG, url)
         return EhRequestBuilder(url, referer).executeAndParsingWith(FavoritesParser::parse)
-            .apply { fillGalleryList(galleryInfoList, url, false) }
+            .apply { fillGalleryList(galleryInfoList, url, false, literalTitleTokens) }
     }
 
     /**

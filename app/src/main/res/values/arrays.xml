@@ -277,6 +277,7 @@
         <item>@string/download_sort_category_asc</item>
         <item>@string/download_sort_category_desc</item>
         <item>@string/download_sort_shuffle</item>
+        <item>@string/download_sort_title_similarity</item>
     </string-array>
 
     <string-array name="read_theme_entries">

@@ -195,6 +195,8 @@ object Settings {
     private const val DEFAULT_PRELOAD_IMAGE = 5
     const val KEY_DOWNLOAD_ORIGIN_IMAGE = "download_origin_image_"
     private const val DEFAULT_DOWNLOAD_ORIGIN_IMAGE = 0
+    const val KEY_DOUBLE_CLICK_DOWNLOAD = "double_click_download"
+    private const val DEFAULT_DOUBLE_CLICK_DOWNLOAD = true
 
     /********************
      ****** Privacy and Security
@@ -907,6 +909,9 @@ object Settings {
 
     val skipCopyImage: Boolean
         get() = getIntFromStr(KEY_DOWNLOAD_ORIGIN_IMAGE, DEFAULT_DOWNLOAD_ORIGIN_IMAGE) == 2
+
+    val doubleClickDownload: Boolean
+        get() = getBoolean(KEY_DOUBLE_CLICK_DOWNLOAD, DEFAULT_DOUBLE_CLICK_DOWNLOAD)
 
     val security: String?
         get() = getString(KEY_SECURITY, DEFAULT_SECURITY)

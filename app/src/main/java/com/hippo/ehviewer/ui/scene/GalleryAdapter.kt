@@ -21,6 +21,7 @@ import android.text.TextUtils
 import android.util.TypedValue.COMPLEX_UNIT_PX
 import android.view.LayoutInflater
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import androidx.annotation.IntDef
 import androidx.core.view.ViewCompat
@@ -57,6 +58,10 @@ internal abstract class GalleryAdapter(
     private var mListDecoration: MarginItemDecoration? = null
     private var mGirdDecoration: MarginItemDecoration? = null
     private var mType = TYPE_INVALID
+    private val mDoubleTapTimeout = ViewConfiguration.getDoubleTapTimeout().toLong()
+    private var mPendingClickRunnable: Runnable? = null
+    private var mPendingClickView: View? = null
+    private var mPendingClickPosition: Int = RecyclerView.NO_POSITION
 
     var type: Int
         get() = mType
@@ -164,12 +169,35 @@ internal abstract class GalleryAdapter(
             }
         }
         holder.card.setOnClickListener {
-            onItemClick(
-                holder.itemView,
-                holder.bindingAdapterPosition,
-            )
+            val pos = holder.bindingAdapterPosition
+            if (pos == RecyclerView.NO_POSITION) {
+                return@setOnClickListener
+            }
+            if (!isDoubleClickEnabled()) {
+                cancelPendingClick()
+                onItemClick(holder.itemView, pos)
+                return@setOnClickListener
+            }
+            if (mPendingClickRunnable != null && mPendingClickPosition == pos) {
+                cancelPendingClick()
+                onItemDoubleClick(holder.itemView, pos)
+            } else {
+                cancelPendingClick()
+                val itemView = holder.itemView
+                val runnable = Runnable {
+                    mPendingClickRunnable = null
+                    mPendingClickView = null
+                    mPendingClickPosition = RecyclerView.NO_POSITION
+                    onItemClick(itemView, pos)
+                }
+                mPendingClickRunnable = runnable
+                mPendingClickView = holder.card
+                mPendingClickPosition = pos
+                holder.card.postDelayed(runnable, mDoubleTapTimeout)
+            }
         }
         holder.card.setOnLongClickListener {
+            cancelPendingClick()
             onItemLongClick(
                 holder.itemView,
                 holder.bindingAdapterPosition,
@@ -178,6 +206,28 @@ internal abstract class GalleryAdapter(
         return holder
     }
 
+    private fun cancelPendingClick() {
+        val runnable = mPendingClickRunnable ?: return
+        mPendingClickView?.removeCallbacks(runnable)
+        mPendingClickRunnable = null
+        mPendingClickView = null
+        mPendingClickPosition = RecyclerView.NO_POSITION
+    }
+
+    override fun onViewRecycled(holder: GalleryHolder) {
+        super.onViewRecycled(holder)
+        if (mPendingClickView === holder.card) {
+            cancelPendingClick()
+        }
+    }
+
+    override fun onDetachedFromRecyclerView(recyclerView: RecyclerView) {
+        super.onDetachedFromRecyclerView(recyclerView)
+        cancelPendingClick()
+    }
+
+    open fun isDoubleClickEnabled(): Boolean = false
+    open fun onItemDoubleClick(view: View, position: Int) {}
     abstract fun onItemClick(view: View, position: Int)
     abstract fun onItemLongClick(view: View, position: Int): Boolean
     override fun getItemViewType(position: Int): Int = mType

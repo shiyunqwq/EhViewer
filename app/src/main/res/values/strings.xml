@@ -200,6 +200,7 @@
     <!-- Gallery Detail Scene -->
     <string name="download_upgradeable">Upgradeable</string>
     <string name="download_upgrade_existed">The gallery already exists, please delete it and try again</string>
+    <string name="download_upgrade_merged">Merged with the latest gallery version</string>
     <string name="download_upgrade_service_failed">Due to system limitations, the download service cannot be started from the background. Please click OK to start.</string>
     <string name="read_from">Read page %d</string>
     <plurals name="page_count">
@@ -234,6 +235,9 @@
     <string name="open_in_other_app">Open with other app</string>
     <string name="filter_the_uploader">Block the uploader \"%s\"?</string>
     <string name="filter_added">Blocker added</string>
+    <string name="filter_removed">Blocker removed</string>
+    <string name="filter_title_action">Block title</string>
+    <string name="filter_title_dialog_hint">Tap a token to block or unblock it</string>
     <string name="copy_trans">Copy translation</string>
     <string name="show_definition">Show definition</string>
     <string name="filter_the_tag">Block the tag \"%s\"?</string>
@@ -375,6 +379,7 @@
     <string name="download_update_check_message">Check downloaded galleries in the current label for newer versions? This may take a while if there are many galleries.</string>
     <string name="download_update_none">No updates found</string>
     <string name="download_update_check_done">Found %1$d updates (%2$d failed)</string>
+    <string name="download_update_rate_limited">Rate limit detected, stopped checking to avoid IP ban (%1$d found)</string>
     <string name="download_duplicate_searching">Finding duplicate or similar titles…</string>
     <string name="download_duplicate_none">No duplicate titles found</string>
     <string name="download_duplicate_found">Found %1$d galleries in %2$d groups</string>
@@ -393,6 +398,7 @@
     <string name="download_sort_category_asc">Gallery category (ascending)</string>
     <string name="download_sort_category_desc">Gallery category (descending)</string>
     <string name="download_sort_shuffle">Random</string>
+    <string name="download_sort_title_similarity">Title similarity</string>
     <string name="download_reset_reading_progress">Reset reading progress</string>
     <string name="reset_reading_progress_message">Reset the reading progress of all downloaded galleries?</string>
     <!-- Download Fab Action -->
@@ -552,6 +558,8 @@
     <string name="settings_download_media_scan">Allow media scan</string>
     <string name="settings_download_media_scan_summary_on">Please hide your gallery apps away from other people</string>
     <string name="settings_download_media_scan_summary_off">Most gallery apps will ignore pictures in the download path</string>
+    <string name="settings_download_double_click_download">Double-tap gallery to download</string>
+    <string name="settings_download_double_click_download_summary">Double-tap a gallery in lists to quickly start downloading</string>
     <string name="settings_download_concurrency">Concurrency download</string>
     <string name="settings_download_concurrency_summary">Up to %s images</string>
     <string name="settings_download_download_delay">Download delay</string>

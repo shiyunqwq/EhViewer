@@ -18,37 +18,46 @@ package com.hippo.ehviewer.download
 import android.content.Context
 import android.content.SharedPreferences
 import com.hippo.ehviewer.EhApplication
+import com.hippo.ehviewer.Settings
 import com.hippo.ehviewer.client.EhRequestBuilder
 import com.hippo.ehviewer.client.EhUrl
+import com.hippo.ehviewer.client.EhUtils
 import com.hippo.ehviewer.client.data.GalleryInfo
 import com.hippo.util.runSuspendCatching
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import okhttp3.Dispatcher
 import okhttp3.coroutines.executeAsync
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.random.Random
 
 /**
- * Checks downloaded galleries for newer versions concurrently using lightweight HTML matching
- * on `<div id="gnd">`, and persists which ones are outdated so the download list can filter
- * by "has update" without re-checking every time.
+ * Checks downloaded galleries for newer versions serially with rate-limit protection
+ * using lightweight HTML matching on `<div id="gnd">`, and persists which ones are outdated
+ * so the download list can filter by "has update" without re-checking every time.
  */
 object DownloadUpdateChecker {
     private const val PREF_NAME = "download_update_checker"
     private const val KEY_OUTDATED_GIDS = "outdated_gids"
     private const val KEY_HAS_CHECKED = "has_checked"
 
-    // High concurrency with a dedicated dispatcher (default OkHttp maxRequestsPerHost is 5)
-    private const val CONCURRENCY = 10
+    // Serial requests with pacing and cooldown to avoid triggering IP bans
+    private const val CONCURRENCY = 1
+    private const val BASE_INTERVAL_MS = 1500L
+    private const val JITTER_MS = 1000L
+    private const val COOLDOWN_EVERY = 20
+    private const val COOLDOWN_MIN_MS = 5000L
+    private const val COOLDOWN_MAX_MS = 8000L
+    private const val UPGRADE_EXTRA_DELAY_MS = 1500L
+    private const val FAILURE_BACKOFF_BASE_MS = 5000L
+    private const val MAX_CONSECUTIVE_FAILURES = 5
+    private const val SAVE_INTERVAL = 10
 
-    private val GND_MARKER = "id=\"gnd\""
+    private const val GND_MARKER = "id=\"gnd\""
     private val PATTERN_GALLERY_LINK = Regex("""/g/(\d+)/([0-9a-f]+)/""")
 
     private val checkOkHttpClient by lazy {
@@ -72,9 +81,11 @@ object DownloadUpdateChecker {
         val failed: Int,
         /** oldGid -> (latestGid, latestToken) for galleries that have a newer version */
         val latestVersions: Map<Long, Pair<Long, String>> = emptyMap(),
+        val rateLimited: Boolean = false,
     )
 
-    private fun prefs(context: Context): SharedPreferences = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+    private fun prefs(context: Context): SharedPreferences =
+        context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
 
     private fun ensureLoaded(context: Context): MutableSet<Long> = synchronized(lock) {
         outdated ?: run {
@@ -108,12 +119,20 @@ object DownloadUpdateChecker {
         return synchronized(lock) { HashSet(set) }
     }
 
+    fun removeOutdated(context: Context, gid: Long) {
+        val set = ensureLoaded(context)
+        val removed = synchronized(lock) { set.remove(gid) }
+        if (removed) {
+            save(context)
+        }
+    }
+
     /**
-     * Check every gallery in [infos] concurrently. Results are saved incrementally, so a
-     * cancelled check still keeps what has been found so far.
+     * Check every gallery in [infos] serially with throttling and backoff. Results are saved
+     * incrementally, so a cancelled or rate-limited check keeps what has been found so far.
      *
      * If [onFoundUpdate] is provided, it is invoked immediately as each outdated gallery is
-     * discovered (concurrently with ongoing checks).
+     * discovered.
      */
     suspend fun check(
         context: Context,
@@ -128,50 +147,73 @@ object DownloadUpdateChecker {
         val failed = AtomicInteger(0)
         val rateLimited = AtomicBoolean(false)
         val latestVersions = ConcurrentHashMap<Long, Pair<Long, String>>()
+        var consecutiveFailures = 0
 
         try {
             onProgress(0, total, 0)
             if (total > 0) {
-                val semaphore = Semaphore(CONCURRENCY)
                 val referer = EhUrl.referer
-                coroutineScope {
-                    for (info in infos) {
-                        ensureActive()
-                        launch(Dispatchers.IO) {
-                            semaphore.withPermit {
-                                ensureActive()
+                for ((index, info) in infos.withIndex()) {
+                    currentCoroutineContext().ensureActive()
+                    if (rateLimited.get()) {
+                        break
+                    }
+
+                    if (index > 0) {
+                        val baseDelay = maxOf(BASE_INTERVAL_MS, Settings.downloadDelay.toLong())
+                        val jitter = Random.nextLong(JITTER_MS + 1)
+                        delay(baseDelay + jitter)
+                        if (index % COOLDOWN_EVERY == 0) {
+                            delay(Random.nextLong(COOLDOWN_MIN_MS, COOLDOWN_MAX_MS + 1))
+                        }
+                    }
+
+                    currentCoroutineContext().ensureActive()
+                    val token = info.token
+                    if (token.isNullOrEmpty()) {
+                        failed.incrementAndGet()
+                    } else {
+                        when (val checkOutcome = checkSingle(info.gid, token, referer, rateLimited)) {
+                            is SingleOutcome.HasUpdate -> {
+                                consecutiveFailures = 0
+                                synchronized(lock) { set.add(info.gid) }
+                                latestVersions[info.gid] = checkOutcome.latestGid to checkOutcome.latestToken
+                                found.incrementAndGet()
+                                onFoundUpdate?.invoke(info.gid, checkOutcome.latestGid, checkOutcome.latestToken)
+                                if (onFoundUpdate != null) {
+                                    delay(UPGRADE_EXTRA_DELAY_MS)
+                                }
+                            }
+
+                            SingleOutcome.UpToDate -> {
+                                consecutiveFailures = 0
+                                synchronized(lock) { set.remove(info.gid) }
+                            }
+
+                            SingleOutcome.Failed -> {
+                                failed.incrementAndGet()
                                 if (rateLimited.get()) {
-                                    failed.incrementAndGet()
                                     val c = checked.incrementAndGet()
                                     onProgress(c, total, found.get())
-                                    return@withPermit
+                                    break
                                 }
-                                val token = info.token
-                                if (token.isNullOrEmpty()) {
-                                    failed.incrementAndGet()
-                                } else {
-                                    val checkOutcome = checkSingle(info.gid, token, referer, rateLimited)
-                                    when (checkOutcome) {
-                                        is SingleOutcome.HasUpdate -> {
-                                            synchronized(lock) { set.add(info.gid) }
-                                            latestVersions[info.gid] = checkOutcome.latestGid to checkOutcome.latestToken
-                                            found.incrementAndGet()
-                                            onFoundUpdate?.invoke(info.gid, checkOutcome.latestGid, checkOutcome.latestToken)
-                                        }
-
-                                        SingleOutcome.UpToDate -> {
-                                            synchronized(lock) { set.remove(info.gid) }
-                                        }
-
-                                        SingleOutcome.Failed -> {
-                                            failed.incrementAndGet()
-                                        }
-                                    }
+                                consecutiveFailures++
+                                if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+                                    rateLimited.set(true)
+                                    val c = checked.incrementAndGet()
+                                    onProgress(c, total, found.get())
+                                    break
                                 }
-                                val c = checked.incrementAndGet()
-                                onProgress(c, total, found.get())
+                                val backoffMs = FAILURE_BACKOFF_BASE_MS * (1L shl (consecutiveFailures - 1).coerceAtMost(2))
+                                delay(backoffMs)
                             }
                         }
+                    }
+
+                    val c = checked.incrementAndGet()
+                    onProgress(c, total, found.get())
+                    if (c % SAVE_INTERVAL == 0) {
+                        save(context)
                     }
                 }
             }
@@ -179,7 +221,7 @@ object DownloadUpdateChecker {
             synchronized(lock) { hasChecked = true }
             save(context)
         }
-        return Result(total, checked.get(), found.get(), failed.get(), latestVersions)
+        return Result(total, checked.get(), found.get(), failed.get(), latestVersions, rateLimited.get())
     }
 
     private sealed interface SingleOutcome {
@@ -198,7 +240,7 @@ object DownloadUpdateChecker {
         val request = EhRequestBuilder(url, referer).build()
         return runSuspendCatching {
             checkOkHttpClient.newCall(request).executeAsync().use { response ->
-                if (response.code == 429) {
+                if (response.code == 429 || response.code == 503) {
                     rateLimited.set(true)
                     return@use SingleOutcome.Failed
                 }
@@ -206,7 +248,10 @@ object DownloadUpdateChecker {
                 if (!response.isSuccessful) {
                     return@use SingleOutcome.Failed
                 }
-                if (body.contains("Your IP address has been temporarily banned")) {
+                if (body.contains("Your IP address has been temporarily banned", ignoreCase = true) ||
+                    body.contains("excessive pageloads", ignoreCase = true) ||
+                    (body.isEmpty() && !EhUtils.isExHentai)
+                ) {
                     rateLimited.set(true)
                     return@use SingleOutcome.Failed
                 }

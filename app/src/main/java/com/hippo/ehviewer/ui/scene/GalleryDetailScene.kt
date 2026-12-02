@@ -1314,12 +1314,7 @@ class GalleryDetailScene :
                         CommonOperations.startDownload(activity, galleryDetail, false)
                     }
 
-                    galleryDetail.newerVersions.isNotEmpty() &&
-                        (
-                            downloadState == DownloadInfo.STATE_NONE ||
-                                downloadState == DownloadInfo.STATE_FINISH ||
-                                downloadState == DownloadInfo.STATE_FAILED
-                            ) -> {
+                    galleryDetail.newerVersions.isNotEmpty() -> {
                         showGalleryUpgradeDialog(galleryDetail)
                     }
 
@@ -1554,53 +1549,58 @@ class GalleryDetailScene :
         AlertDialog.Builder(requireContext())
             .setItems(titles.toTypedArray()) { _: DialogInterface?, which: Int ->
                 val newerVersion = gd.newerVersions[which]
-                if (EhDownloadManager.containDownloadInfo(newerVersion.gid)) {
-                    showTip(R.string.download_upgrade_existed, LENGTH_SHORT)
-                } else {
-                    val dialog = AlertDialog.Builder(context)
-                        .setTitle(null)
-                        .setView(R.layout.preference_dialog_task)
-                        .setCancelable(false)
-                        .show()
-                    lifecycleScope.launchIO {
-                        when (
-                            val upgradeResult = GalleryUpgradeHelper.upgradeGallery(
-                                activity,
-                                gd.gid,
-                                newerVersion.gid,
-                                newerVersion.token,
-                            )
-                        ) {
-                            is GalleryUpgradeHelper.UpgradeResult.Success -> {
-                                withUIContext {
-                                    dialog.dismiss()
-                                    showTip(R.string.added_to_download_list, LENGTH_SHORT)
-                                }
+                val dialog = AlertDialog.Builder(context)
+                    .setTitle(null)
+                    .setView(R.layout.preference_dialog_task)
+                    .setCancelable(false)
+                    .show()
+                lifecycleScope.launchIO {
+                    when (
+                        val upgradeResult = GalleryUpgradeHelper.upgradeGallery(
+                            activity,
+                            gd.gid,
+                            newerVersion.gid,
+                            newerVersion.token,
+                        )
+                    ) {
+                        is GalleryUpgradeHelper.UpgradeResult.Success -> {
+                            withUIContext {
+                                dialog.dismiss()
+                                showTip(R.string.added_to_download_list, LENGTH_SHORT)
                             }
+                        }
 
-                            is GalleryUpgradeHelper.UpgradeResult.ForegroundServiceNotAllowed -> {
-                                withUIContext {
-                                    dialog.dismiss()
-                                    AlertDialog.Builder(context)
-                                        .setMessage(R.string.download_upgrade_service_failed)
-                                        .setPositiveButton(android.R.string.ok) { _: DialogInterface?, _: Int ->
-                                            ContextCompat.startForegroundService(activity, upgradeResult.intent)
-                                            showTip(R.string.added_to_download_list, LENGTH_SHORT)
-                                        }
-                                        .setOnCancelListener {
+                        is GalleryUpgradeHelper.UpgradeResult.Merged -> {
+                            withUIContext {
+                                dialog.dismiss()
+                                showTip(R.string.download_upgrade_merged, LENGTH_SHORT)
+                            }
+                        }
+
+                        is GalleryUpgradeHelper.UpgradeResult.ForegroundServiceNotAllowed -> {
+                            withUIContext {
+                                dialog.dismiss()
+                                AlertDialog.Builder(context)
+                                    .setMessage(R.string.download_upgrade_service_failed)
+                                    .setPositiveButton(android.R.string.ok) { _: DialogInterface?, _: Int ->
+                                        ContextCompat.startForegroundService(activity, upgradeResult.intent)
+                                        showTip(R.string.added_to_download_list, LENGTH_SHORT)
+                                    }
+                                    .setOnCancelListener {
+                                        if (!upgradeResult.isMerge) {
                                             lifecycleScope.launchIO {
                                                 GalleryUpgradeHelper.cleanupFailedUpgrade(newerVersion.gid)
                                             }
                                         }
-                                        .show()
-                                }
+                                    }
+                                    .show()
                             }
+                        }
 
-                            is GalleryUpgradeHelper.UpgradeResult.Failed -> {
-                                withUIContext {
-                                    dialog.dismiss()
-                                    showTip(R.string.download_state_failed, LENGTH_SHORT)
-                                }
+                        is GalleryUpgradeHelper.UpgradeResult.Failed -> {
+                            withUIContext {
+                                dialog.dismiss()
+                                showTip(R.string.download_state_failed, LENGTH_SHORT)
                             }
                         }
                     }
@@ -1820,9 +1820,21 @@ class GalleryDetailScene :
                     },
                 )
 
-                DownloadInfo.STATE_WAIT -> setText(R.string.download_state_wait)
+                DownloadInfo.STATE_WAIT -> setText(
+                    if (hasNewer) {
+                        R.string.download_upgradeable
+                    } else {
+                        R.string.download_state_wait
+                    },
+                )
 
-                DownloadInfo.STATE_DOWNLOAD -> setText(R.string.download_state_downloading)
+                DownloadInfo.STATE_DOWNLOAD -> setText(
+                    if (hasNewer) {
+                        R.string.download_upgradeable
+                    } else {
+                        R.string.download_state_downloading
+                    },
+                )
 
                 DownloadInfo.STATE_FINISH -> setText(
                     if (hasNewer) {

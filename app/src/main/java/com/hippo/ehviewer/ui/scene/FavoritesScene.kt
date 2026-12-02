@@ -58,10 +58,13 @@ import com.hippo.ehviewer.WindowInsetsAnimationHelper
 import com.hippo.ehviewer.client.EhClient
 import com.hippo.ehviewer.client.EhRequest
 import com.hippo.ehviewer.client.EhUrl
+import com.hippo.ehviewer.client.TitleSearchHelper
 import com.hippo.ehviewer.client.data.FavListUrlBuilder
 import com.hippo.ehviewer.client.data.GalleryInfo
 import com.hippo.ehviewer.client.exception.AddFavoritesRangeException
 import com.hippo.ehviewer.client.parser.FavoritesParser
+import com.hippo.ehviewer.dao.DownloadInfo
+import com.hippo.ehviewer.download.DownloadManager
 import com.hippo.ehviewer.ui.CommonOperations
 import com.hippo.ehviewer.widget.GalleryInfoContentHelper
 import com.hippo.ehviewer.widget.SearchBar
@@ -471,6 +474,17 @@ class FavoritesScene :
             }
         }
         return true
+    }
+
+    fun onItemDoubleClick(position: Int) {
+        val activity = mainActivity ?: return
+        val gi = mHelper?.getDataAtEx(position) ?: return
+        when (DownloadManager.getDownloadState(gi.gid)) {
+            DownloadInfo.STATE_FINISH -> showTip(R.string.download_state_downloaded, LENGTH_SHORT)
+            DownloadInfo.STATE_DOWNLOAD -> showTip(R.string.download_state_downloading, LENGTH_SHORT)
+            DownloadInfo.STATE_WAIT -> showTip(R.string.download_state_wait, LENGTH_SHORT)
+            else -> CommonOperations.startDownload(activity, gi, false)
+        }
     }
 
     fun onItemLongClick(position: Int): Boolean {
@@ -1028,8 +1042,14 @@ class FavoritesScene :
     ) : GalleryAdapter(inflater, resources, recyclerView, type, false) {
         override fun getItemCount(): Int = if (null != mHelper) mHelper!!.size() else 0
 
+        override fun isDoubleClickEnabled(): Boolean = Settings.doubleClickDownload && mRecyclerView?.isInCustomChoice != true
+
         override fun onItemClick(view: View, position: Int) {
             this@FavoritesScene.onItemClick(view, position)
+        }
+
+        override fun onItemDoubleClick(view: View, position: Int) {
+            this@FavoritesScene.onItemDoubleClick(position)
         }
 
         override fun onItemLongClick(view: View, position: Int): Boolean = this@FavoritesScene.onItemLongClick(position)
@@ -1128,7 +1148,8 @@ class FavoritesScene :
                         -2,
                     ),
                 )
-                request.setArgs(url)
+                val literalTitleTokens = TitleSearchHelper.extractLiteralTitleTokens(mUrlBuilder!!.keyword)
+                request.setArgs(url, literalTitleTokens)
                 request.enqueue(this@FavoritesScene)
             }
         }

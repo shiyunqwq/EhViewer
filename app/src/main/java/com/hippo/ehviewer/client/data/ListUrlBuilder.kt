@@ -20,6 +20,7 @@ import android.text.TextUtils
 import androidx.annotation.IntDef
 import com.hippo.ehviewer.client.EhUrl
 import com.hippo.ehviewer.client.EhUtils
+import com.hippo.ehviewer.client.TitleSearchHelper
 import com.hippo.ehviewer.dao.QuickSearch
 import com.hippo.ehviewer.widget.AdvanceSearchTable
 import com.hippo.network.UrlBuilder
@@ -282,9 +283,9 @@ data class ListUrlBuilder(
             }
             // Search key
             mKeyword?.run {
-                val keyword = trim { it <= ' ' }
-                if (keyword.isNotEmpty()) {
-                    ub.addQuery("f_search", encodeUTF8(this))
+                val serverQuery = TitleSearchHelper.buildServerQuery(this)
+                if (serverQuery.isNotEmpty()) {
+                    ub.addQuery("f_search", encodeUTF8(serverQuery))
                 }
             }
             hash?.let {

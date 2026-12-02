@@ -30,6 +30,13 @@
         app:summaryOff="@string/settings_download_media_scan_summary_off"
         app:summaryOn="@string/settings_download_media_scan_summary_on" />
 
+    <SwitchPreferenceCompat
+        android:defaultValue="true"
+        android:key="double_click_download"
+        android:title="@string/settings_download_double_click_download"
+        app:iconSpaceReserved="false"
+        app:summary="@string/settings_download_double_click_download_summary" />
+
     <rikka.preference.SimpleMenuPreference
         android:defaultValue="3"
         android:key="download_thread"

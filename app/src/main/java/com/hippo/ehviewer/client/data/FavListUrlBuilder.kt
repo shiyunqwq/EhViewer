@@ -17,6 +17,7 @@ package com.hippo.ehviewer.client.data
 
 import android.os.Parcelable
 import com.hippo.ehviewer.client.EhUrl
+import com.hippo.ehviewer.client.TitleSearchHelper
 import com.hippo.network.UrlBuilder
 import com.hippo.util.encodeUTF8
 import kotlinx.parcelize.Parcelize
@@ -41,7 +42,12 @@ class FavListUrlBuilder(
         } else if (favCat == FAV_CAT_ALL) {
             ub.addQuery("favcat", "all")
         }
-        keyword?.takeIf { it.isNotBlank() }?.let { ub.addQuery("f_search", encodeUTF8(it)) }
+        keyword?.takeIf { it.isNotBlank() }?.let {
+            val serverQuery = TitleSearchHelper.buildServerQuery(it)
+            if (serverQuery.isNotEmpty()) {
+                ub.addQuery("f_search", encodeUTF8(serverQuery))
+            }
+        }
         mPrev?.takeIf { it.isNotEmpty() }?.let { ub.addQuery("prev", it) }
         mNext?.takeIf { it.isNotEmpty() }?.let { ub.addQuery("next", it) }
         jumpTo?.takeIf { it.isNotEmpty() }?.let { ub.addQuery("seek", it) }

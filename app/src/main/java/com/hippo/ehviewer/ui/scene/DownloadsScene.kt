@@ -41,6 +41,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.core.view.GravityCompat
@@ -62,12 +63,12 @@ import com.hippo.easyrecyclerview.FastScroller.OnDragHandlerListener
 import com.hippo.easyrecyclerview.HandlerDrawable
 import com.hippo.easyrecyclerview.LinearDividerItemDecoration
 import com.hippo.easyrecyclerview.MarginItemDecoration
-import com.hippo.ehviewer.EhDB
 import com.hippo.ehviewer.R
 import com.hippo.ehviewer.Settings
 import com.hippo.ehviewer.client.EhEngine
 import com.hippo.ehviewer.client.EhUrl
 import com.hippo.ehviewer.client.EhUtils
+import com.hippo.ehviewer.client.TitleSearchHelper
 import com.hippo.ehviewer.client.data.BaseGalleryInfo
 import com.hippo.ehviewer.client.getThumbKey
 import com.hippo.ehviewer.dao.DownloadInfo
@@ -78,6 +79,7 @@ import com.hippo.ehviewer.download.DownloadService.Companion.clear
 import com.hippo.ehviewer.download.DownloadUpdateChecker
 import com.hippo.ehviewer.download.DuplicateTitleFinder
 import com.hippo.ehviewer.download.GalleryUpgradeHelper
+import com.hippo.ehviewer.download.TitleSimilaritySorter
 import com.hippo.ehviewer.spider.DownloadInfoMagics.encodeMagicRequest
 import com.hippo.ehviewer.spider.SpiderDen
 import com.hippo.ehviewer.spider.SpiderQueen
@@ -134,6 +136,7 @@ class DownloadsScene :
     private var mDuplicateGroups: Map<Long, Int> = emptyMap()
     private var mFilterJob: Job? = null
     private var mFetchPagesJob: Job? = null
+    private var mSortJob: Job? = null
     private val mPageProgressCache = ConcurrentHashMap<Long, Pair<Int, Int>>()
     private val mPendingPageFetch = ConcurrentHashMap<Long, String>()
     private val mAttemptedPageFetch = ConcurrentHashMap.newKeySet<Long>()
@@ -202,6 +205,8 @@ class DownloadsScene :
 
     @SuppressLint("NotifyDataSetChanged")
     private fun updateForLabel() {
+        mSortJob?.cancel()
+        mSortJob = null
         val list = getCurrentLabelList()
 
         if (mType != -1) {
@@ -213,6 +218,29 @@ class DownloadsScene :
             }
         } else {
             mList = list
+        }
+
+        if (mSort == SORT_TITLE_SIMILARITY) {
+            val snapshot = ArrayList(mList!!)
+            mList = snapshot
+            mAdapter?.notifyDataSetChanged()
+            updateTitle()
+            Settings.putRecentDownloadLabel(mLabel)
+            val appContext = context?.applicationContext
+            if (appContext != null && snapshot.size > 1) {
+                mSortJob = lifecycleScope.launch(Dispatchers.Default) {
+                    val pageCounts = resolvePageCountsForSorting(appContext, snapshot)
+                    val sorted = TitleSimilaritySorter.sort(snapshot, pageCounts)
+                    withUIContext {
+                        if (isAdded && mSort == SORT_TITLE_SIMILARITY) {
+                            mList = ArrayList(sorted)
+                            mAdapter?.notifyDataSetChanged()
+                            updateView()
+                        }
+                    }
+                }
+            }
+            return
         }
 
         if (mSort == 10) {
@@ -254,6 +282,43 @@ class DownloadsScene :
         Settings.putRecentDownloadLabel(mLabel)
     }
 
+    private suspend fun resolvePageCountsForSorting(
+        appContext: Context,
+        infos: List<DownloadInfo>,
+    ): Map<Long, Int> = withContext(Dispatchers.IO) {
+        val pagesPrefs = appContext.getSharedPreferences(PREF_DOWNLOAD_PAGES, Context.MODE_PRIVATE)
+        val editor = pagesPrefs.edit()
+        var prefsDirty = false
+        val result = HashMap<Long, Int>(infos.size)
+        for ((index, info) in infos.withIndex()) {
+            if (index and 0x3F == 0) ensureActive()
+            val gid = info.gid
+            var pages = mPageProgressCache[gid]?.second ?: 0
+            if (pages <= 0 && info.pages > 0) {
+                pages = info.pages
+            }
+            if (pages <= 0) {
+                pages = pagesPrefs.getInt(gid.toString(), 0)
+            }
+            if (pages <= 0) {
+                val spiderInfo = SpiderDen.getGalleryDownloadDir(gid)
+                    ?.findFile(SpiderQueen.SPIDER_INFO_FILENAME)
+                    ?.let { readFromUniFile(it) }
+                    ?: readFromCache(gid)
+                if (spiderInfo != null && spiderInfo.pages > 0) {
+                    pages = spiderInfo.pages
+                    editor.putInt(gid.toString(), pages)
+                    prefsDirty = true
+                }
+            }
+            result[gid] = pages
+        }
+        if (prefsDirty) {
+            editor.apply()
+        }
+        result
+    }
+
     private fun getCurrentLabelList(): MutableList<DownloadInfo> {
         if (mLabel == null) {
             return DownloadManager.allDownloadInfoList
@@ -270,7 +335,7 @@ class DownloadsScene :
     }
 
     private fun matchFilter(info: DownloadInfo): Boolean = when (mType) {
-        TYPE_KEYWORD -> mKeyword?.let { EhUtils.getSuitableTitle(info).contains(it, true) } == true
+        TYPE_KEYWORD -> mKeyword?.let { TitleSearchHelper.matchesTitle(info, it) } == true
         TYPE_HAS_UPDATE -> info.gid in mOutdatedGids
         TYPE_DUPLICATE -> info.gid in mDuplicateGroups
         else -> info.state == mType
@@ -336,6 +401,7 @@ class DownloadsScene :
             .show()
         mFilterJob = lifecycleScope.launchIO {
             var failed = 0
+            var rateLimited = false
             try {
                 val result = DownloadUpdateChecker.check(appContext, targets) { checked, total, found ->
                     withUIContext {
@@ -348,6 +414,7 @@ class DownloadsScene :
                     }
                 }
                 failed = result.failed
+                rateLimited = result.rateLimited
             } finally {
                 withContext(NonCancellable + Dispatchers.Main) {
                     runCatching {
@@ -356,10 +423,10 @@ class DownloadsScene :
                     if (isAdded) {
                         mOutdatedGids = DownloadUpdateChecker.outdatedGids(appContext)
                         val found = mOutdatedGids.count { it in targetGids }
-                        if (found == 0) {
-                            showTip(R.string.download_update_none, LENGTH_SHORT)
-                        } else {
-                            showTip(appContext.getString(R.string.download_update_check_done, found, failed), LENGTH_LONG)
+                        when {
+                            rateLimited -> showTip(appContext.getString(R.string.download_update_rate_limited, found), LENGTH_LONG)
+                            found == 0 -> showTip(R.string.download_update_none, LENGTH_SHORT)
+                            else -> showTip(appContext.getString(R.string.download_update_check_done, found, failed), LENGTH_LONG)
                         }
                         applyFilterType(TYPE_HAS_UPDATE)
                     }
@@ -426,61 +493,63 @@ class DownloadsScene :
         mFilterJob = lifecycleScope.launchIO {
             val updatedCount = AtomicInteger(0)
             val failedCount = AtomicInteger(0)
-            val queuedGids = ConcurrentHashMap.newKeySet<Long>()
+            val foundCount = AtomicInteger(0)
+            val processedOldGids = ConcurrentHashMap.newKeySet<Long>()
             var cancelled = false
+            var rateLimited = false
             try {
                 val checkResult = DownloadUpdateChecker.check(
                     context = appContext,
                     infos = list,
                     onFoundUpdate = { oldGid, latestGid, latestToken ->
-                        if (latestGid != oldGid && queuedGids.add(latestGid)) {
-                            val alreadyDownloaded = withUIContext {
-                                DownloadManager.containDownloadInfo(latestGid)
-                            }
-                            if (!alreadyDownloaded) {
-                                when (
-                                    val result = GalleryUpgradeHelper.upgradeGallery(
-                                        appContext,
-                                        oldGid,
-                                        latestGid,
-                                        latestToken,
-                                    )
-                                ) {
-                                    is GalleryUpgradeHelper.UpgradeResult.Success -> {
-                                        updatedCount.incrementAndGet()
-                                    }
+                        if (latestGid != oldGid && processedOldGids.add(oldGid)) {
+                            when (
+                                val result = GalleryUpgradeHelper.upgradeGallery(
+                                    appContext,
+                                    oldGid,
+                                    latestGid,
+                                    latestToken,
+                                )
+                            ) {
+                                is GalleryUpgradeHelper.UpgradeResult.Success,
+                                is GalleryUpgradeHelper.UpgradeResult.Merged,
+                                -> {
+                                    updatedCount.incrementAndGet()
+                                }
 
-                                    is GalleryUpgradeHelper.UpgradeResult.ForegroundServiceNotAllowed -> {
-                                        withUIContext {
-                                            DownloadManager.startDownload(
-                                                result.galleryDetail,
-                                                result.label,
-                                                result.time,
-                                                oldGid,
-                                            )
-                                        }
-                                        updatedCount.incrementAndGet()
+                                is GalleryUpgradeHelper.UpgradeResult.ForegroundServiceNotAllowed -> {
+                                    withUIContext {
+                                        DownloadManager.startDownload(
+                                            result.galleryDetail,
+                                            result.label,
+                                            result.time,
+                                            oldGid,
+                                        )
                                     }
+                                    updatedCount.incrementAndGet()
+                                }
 
-                                    is GalleryUpgradeHelper.UpgradeResult.Failed -> {
-                                        queuedGids.remove(latestGid)
-                                        failedCount.incrementAndGet()
-                                    }
+                                is GalleryUpgradeHelper.UpgradeResult.Failed -> {
+                                    processedOldGids.remove(oldGid)
+                                    failedCount.incrementAndGet()
                                 }
                             }
                         }
                     },
-                    onProgress = { checked, totalCount, foundCount ->
+                    onProgress = { checked, totalCount, found ->
+                        foundCount.set(found)
                         withUIContext {
                             progressText.text = appContext.getString(
                                 R.string.settings_download_check_update_progress,
                                 checked,
                                 totalCount,
-                                foundCount,
+                                found,
                             )
                         }
                     },
                 )
+                rateLimited = checkResult.rateLimited
+                foundCount.set(checkResult.found)
                 failedCount.addAndGet(checkResult.failed)
             } catch (e: CancellationException) {
                 cancelled = true
@@ -495,6 +564,7 @@ class DownloadsScene :
                         val failed = failedCount.get()
                         val msg = when {
                             cancelled -> appContext.getString(R.string.settings_download_check_update_cancelled, updated)
+                            rateLimited -> appContext.getString(R.string.download_update_rate_limited, foundCount.get())
                             updated > 0 -> appContext.getString(R.string.settings_download_check_update_found, updated)
                             failed > 0 -> appContext.getString(R.string.settings_download_check_update_done_with_errors, failed)
                             else -> appContext.getString(R.string.settings_download_check_update_none)
@@ -590,11 +660,11 @@ class DownloadsScene :
         mFabLayout!!.setHidePrimaryFab(true)
         mFabLayout!!.setAutoCancel(false)
         mFabLayout!!.setOnClickFabListener(this)
-        mFabLayout!!.getSecondaryFabAt(1)?.let {
-            TooltipCompat.setTooltipText(it, getString(R.string.download_check_above))
-        }
-        mFabLayout!!.getSecondaryFabAt(7)?.let {
+        mFabLayout!!.getSecondaryFabAt(0)?.let {
             TooltipCompat.setTooltipText(it, getString(R.string.download_upgrade_selected))
+        }
+        mFabLayout!!.getSecondaryFabAt(2)?.let {
+            TooltipCompat.setTooltipText(it, getString(R.string.download_check_above))
         }
         addAboveSnackView(mFabLayout!!)
         updateView()
@@ -622,6 +692,8 @@ class DownloadsScene :
         mFilterJob = null
         mFetchPagesJob?.cancel()
         mFetchPagesJob = null
+        mSortJob?.cancel()
+        mSortJob = null
         if (null != mRecyclerView) {
             mRecyclerView!!.stopScroll()
             mRecyclerView = null
@@ -756,7 +828,7 @@ class DownloadsScene :
                 builder.setError(null)
                 dialog.dismiss()
                 mType = TYPE_KEYWORD
-                mKeyword = text.lowercase()
+                mKeyword = text
                 updateForLabel()
                 updateView()
             }
@@ -870,9 +942,9 @@ class DownloadsScene :
         if (null == context || null == activity || null == recyclerView) {
             return
         }
-        if (0 == position) {
+        if (1 == position) {
             recyclerView.checkAll()
-        } else if (1 == position) {
+        } else if (2 == position) {
             var maxCheckedPosition = -1
             recyclerView.checkedItemPositions?.let {
                 for (i in 0 until it.size) {
@@ -892,7 +964,7 @@ class DownloadsScene :
             var gidList: LongList? = null
             var downloadInfoList: MutableList<DownloadInfo>? = null
             val collectGid = position == 3 || position == 4 || position == 5 // Start, Stop, Delete
-            val collectDownloadInfo = position == 2 || position == 5 || position == 6 || position == 7 // Pin, Delete, Move, Upgrade
+            val collectDownloadInfo = position == 0 || position == 5 || position == 6 // Upgrade, Delete, Move
             if (collectGid) {
                 gidList = LongList()
             }
@@ -913,17 +985,10 @@ class DownloadsScene :
                 }
             }
             when (position) {
-                // Pin to top
-                2 -> {
-                    val pinList = downloadInfoList!!.reversed()
-                    val nowTimeStamp = System.currentTimeMillis()
-                    for (i in pinList.indices) {
-                        pinList[i].time = nowTimeStamp + i
-                        // DB Actions
-                        EhDB.putDownloadInfo(pinList[i])
-                    }
+                // Upgrade selected to latest version
+                0 -> {
                     recyclerView.outOfCustomChoiceMode()
-                    updateForLabel()
+                    startUpgradeSelected(downloadInfoList!!)
                 }
 
                 // Start
@@ -976,12 +1041,6 @@ class DownloadsScene :
                         .setTitle(R.string.download_move_dialog_title)
                         .setItems(labels, helper)
                         .show()
-                }
-
-                // Upgrade selected to latest version
-                7 -> {
-                    recyclerView.outOfCustomChoiceMode()
-                    startUpgradeSelected(downloadInfoList!!)
                 }
             }
         }
@@ -1795,6 +1854,7 @@ class DownloadsScene :
         private const val TYPE_KEYWORD = 5
         private const val TYPE_HAS_UPDATE = 6
         private const val TYPE_DUPLICATE = 7
+        private const val SORT_TITLE_SIMILARITY = 11
         private const val PREF_DOWNLOAD_PAGES = "download_pages_cache"
 
         private fun getAuthor(title: String): String {

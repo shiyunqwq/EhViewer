@@ -45,9 +45,11 @@ object EhClient {
         }
     }
 
+    @Suppress("UNCHECKED_CAST")
     suspend fun execute(method: Int, vararg params: Any?): Any? = when (method) {
         METHOD_GET_GALLERY_LIST -> EhEngine.getGalleryList(
             params[0] as String,
+            (params.getOrNull(1) as? List<String>).orEmpty(),
         )
 
         METHOD_GET_GALLERY_DETAIL -> EhEngine.getGalleryDetail(
@@ -80,6 +82,7 @@ object EhClient {
 
         METHOD_GET_FAVORITES -> EhEngine.getFavorites(
             params[0] as String,
+            (params.getOrNull(1) as? List<String>).orEmpty(),
         )
 
         METHOD_ADD_FAVORITES -> EhEngine.addFavorites(

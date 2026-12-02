@@ -362,6 +362,32 @@ class ContentLayout @JvmOverloads constructor(
         protected open fun onAddData(data: List<E>) {}
         protected open fun onRemoveData(data: List<E>) {}
         protected open fun onClearData() {}
+
+        fun removeDataIf(predicate: (E) -> Boolean) {
+            val removed = ArrayList<E>()
+            val divider = mPageDivider
+            for (index in mData.size - 1 downTo 0) {
+                val item = mData[index]
+                if (predicate(item)) {
+                    removed.add(item)
+                    mData.removeAt(index)
+                    if (divider != null) {
+                        for (p in divider.indices) {
+                            if (divider[p] > index) {
+                                divider[p] = divider[p] - 1
+                            }
+                        }
+                    }
+                }
+            }
+            if (removed.isEmpty()) return
+            onRemoveData(removed)
+            notifyDataSetChanged()
+            if (mData.isEmpty()) {
+                showEmptyString()
+            }
+        }
+
         fun onGetPageData(
             taskId: Int,
             pages: Int,
