@@ -32,6 +32,11 @@ object TitleSearchHelper {
         '「' to '」',
         '『' to '』',
         '《' to '》',
+        '〈' to '〉',
+        '〔' to '〕',
+        '［' to '］',
+        '｛' to '｝',
+        '<' to '>',
     )
 
     private val CLOSING_BRACKETS = BRACKET_PAIRS.values.toSet()

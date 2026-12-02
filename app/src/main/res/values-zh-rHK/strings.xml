@@ -214,6 +214,8 @@
     <string name="filter_removed">已移除屏蔽項</string>
     <string name="filter_title_action">標題屏蔽</string>
     <string name="filter_title_dialog_hint">點擊分詞即可添加或取消標題屏蔽</string>
+    <string name="search_title_action">標題分詞搜尋</string>
+    <string name="search_title_dialog_hint">點擊分詞即可快速搜尋</string>
     <string name="copy_trans">複製翻譯</string>
     <string name="show_definition">查看定義</string>
     <string name="filter_the_tag">屏蔽標籤“%s”？</string>

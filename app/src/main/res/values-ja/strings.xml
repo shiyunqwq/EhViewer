@@ -210,6 +210,8 @@
     <string name="filter_removed">ブロックを解除しました</string>
     <string name="filter_title_action">タイトルブロック</string>
     <string name="filter_title_dialog_hint">トークンをタップしてタイトルブロックを追加または解除します</string>
+    <string name="search_title_action">タイトル単語検索</string>
+    <string name="search_title_dialog_hint">トークンをタップして検索します</string>
     <string name="copy_trans">翻訳をコピー</string>
     <string name="show_definition">ヘルプを表示</string>
     <string name="filter_the_tag">「%s」のタグをブロックしますか？</string>

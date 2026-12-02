@@ -33,12 +33,15 @@ import com.hippo.ehviewer.client.data.GalleryInfo
 import com.hippo.ehviewer.client.exception.QuotaExceededException
 import com.hippo.ehviewer.client.parser.GalleryDetailParser
 import com.hippo.ehviewer.client.parser.GalleryPageUrlParser
+import com.hippo.ehviewer.download.DownloadManager
+import com.hippo.ehviewer.download.GalleryUpgradeHelper
 import com.hippo.image.Image
 import com.hippo.unifile.UniFile
 import com.hippo.util.ExceptionUtils
 import com.hippo.util.LowSpeedException
 import com.hippo.util.launchIO
 import com.hippo.util.runSuspendCatching
+import com.hippo.util.withUIContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -88,6 +91,7 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
 
     @Volatile
     private var prepareFailed = false
+    private val autoMergeLock = Mutex()
 
     @Volatile
     var completedUpgradeFrom: Long? = null
@@ -284,24 +288,68 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
     }
 
     private suspend fun prepareUpgrade() {
-        mOldDownloadDir = mSpiderInfo.upgradeFrom?.let { gid ->
-            SpiderDen.getGalleryDownloadDir(gid)?.takeIf { it.isDirectory }
+        val upgradeFromGid = mSpiderInfo.upgradeFrom ?: return
+        mOldDownloadDir = SpiderDen.getGalleryDownloadDir(upgradeFromGid)?.takeIf { it.isDirectory }
+        val oldSpiderInfoFile = mOldDownloadDir?.findFile(SPIDER_INFO_FILENAME)
+        val oldSpiderInfo = oldSpiderInfoFile?.let { readFromUniFile(it) } ?: readFromCache(upgradeFromGid)
+        if (oldSpiderInfo != null && oldSpiderInfo.gid == upgradeFromGid) {
+            if (oldSpiderInfo.pTokenMap.size != oldSpiderInfo.pages && !oldSpiderInfo.token.isNullOrEmpty()) {
+                getPTokenFromMultiPageViewer(
+                    oldSpiderInfo.gid,
+                    oldSpiderInfo.token!!,
+                    oldSpiderInfo,
+                )
+                if (oldSpiderInfo.pTokenMap.size == oldSpiderInfo.pages) {
+                    oldSpiderInfoFile?.let { oldSpiderInfo.saveToUniFile(it) }
+                    oldSpiderInfo.saveToCache()
+                }
+            }
+            mOldHashMap = oldSpiderInfo.pTokenMap.entries.associateBy({ it.value }, { it.key }).toMutableMap()
         }
-        mOldDownloadDir?.findFile(SPIDER_INFO_FILENAME)?.let { oldSpiderInfoFile ->
-            val oldSpiderInfo = readFromUniFile(oldSpiderInfoFile)
-            if (oldSpiderInfo != null && oldSpiderInfo.gid == mSpiderInfo.upgradeFrom) {
-                if (oldSpiderInfo.pTokenMap.size != oldSpiderInfo.pages) {
-                    getPTokenFromMultiPageViewer(
-                        oldSpiderInfo.gid,
-                        oldSpiderInfo.token!!,
-                        oldSpiderInfo,
-                    )
-                    if (oldSpiderInfo.pTokenMap.size == oldSpiderInfo.pages) {
-                        oldSpiderInfo.saveToUniFile(oldSpiderInfoFile)
+    }
+
+    private suspend fun ensureAutoMergeUpgrade() {
+        autoMergeLock.withLock {
+            if (!isReady || mDownloadReference <= 0) return
+            val existingUpgradeFrom = mSpiderInfo.upgradeFrom
+            if (existingUpgradeFrom != null && existingUpgradeFrom != galleryInfo.gid) {
+                if (mOldDownloadDir == null && mOldHashMap == null) {
+                    prepareUpgrade()
+                }
+                withUIContext {
+                    if (DownloadManager.containDownloadInfo(existingUpgradeFrom)) {
+                        DownloadManager.attachAutoMergeUpgrade(existingUpgradeFrom, galleryInfo.gid)
                     }
                 }
-                mOldHashMap = oldSpiderInfo.pTokenMap.entries.associateBy({ it.value }, { it.key }).toMutableMap()
+                DownloadManager.clearPendingUpgradeFrom(galleryInfo.gid)
+                return
             }
+
+            val hasLocalDownloadFile = mSpiderDen.downloadDir?.findFile(SPIDER_INFO_FILENAME) != null
+            val oldGid = DownloadManager.getPendingUpgradeFrom(galleryInfo.gid)
+                ?.takeIf { it > 0L && it != galleryInfo.gid }
+                ?: GalleryUpgradeHelper.findOlderVersionInDownloads(
+                    galleryInfo,
+                    mSpiderInfo,
+                    hasLocalDownloadFile,
+                )
+                ?: return
+
+            val oldQueen = withUIContext { getActiveSpiderQueen(oldGid) }
+            oldQueen?.flushSpiderInfoNow()
+            val oldStartPage = GalleryUpgradeHelper.readStartPage(oldGid)
+            val maxPageIndex = (mSpiderInfo.pages - 1).coerceAtLeast(0)
+            mSpiderInfo.upgradeFrom = oldGid
+            mSpiderInfo.startPage = maxOf(mSpiderInfo.startPage, oldStartPage).coerceIn(0, maxPageIndex)
+            if (mSpiderDen.downloadDir == null) {
+                mSpiderDen.mode = MODE_DOWNLOAD
+            }
+            writeSpiderInfoToLocal()
+            DownloadManager.clearPendingUpgradeFrom(galleryInfo.gid)
+            withUIContext {
+                DownloadManager.attachAutoMergeUpgrade(oldGid, galleryInfo.gid)
+            }
+            prepareUpgrade()
         }
     }
 
@@ -472,7 +520,8 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
                         return@use null
                     }
                     val pages = GalleryDetailParser.parsePages(body)
-                    val spiderInfo = SpiderInfo(galleryInfo.gid, galleryInfo.token, pages)
+                    val parentUrl = GalleryDetailParser.parseParent(body).orEmpty()
+                    val spiderInfo = SpiderInfo(galleryInfo.gid, galleryInfo.token, pages, parentUrl = parentUrl)
                     readPreviews(body, 0, spiderInfo)
                     spiderInfo
                 }
@@ -1107,7 +1156,14 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
             return queen.apply {
                 setMode(mode)
                 prepareJob.start()
-                launchIO { if (awaitReady()) updateMode() }
+                launchIO {
+                    if (awaitReady()) {
+                        if (mode == MODE_DOWNLOAD) {
+                            ensureAutoMergeUpgrade()
+                        }
+                        updateMode()
+                    }
+                }
             }
         }
 

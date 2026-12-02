@@ -20,6 +20,7 @@ import android.content.Context
 import android.content.DialogInterface
 import android.content.Intent
 import android.os.Bundle
+import android.os.SystemClock
 import android.text.TextUtils
 import android.view.LayoutInflater
 import android.view.MenuItem
@@ -448,9 +449,12 @@ class HistoryScene : ToolbarScene() {
         private val mListThumbWidth: Int
         private val mListThumbHeight: Int
         private val mDoubleTapTimeout = ViewConfiguration.getDoubleTapTimeout().toLong()
+        private val mMultiTapCooldown = maxOf(mDoubleTapTimeout, 500L)
         private var mPendingClickRunnable: Runnable? = null
         private var mPendingClickView: View? = null
         private var mPendingClickGid: Long = -1L
+        private var mLastMultiTapGid: Long = -1L
+        private var mLastMultiTapTime: Long = 0L
 
         init {
             @SuppressLint("InflateParams")
@@ -507,14 +511,24 @@ class HistoryScene : ToolbarScene() {
             holder.card.setOnClickListener {
                 if (!Settings.doubleClickDownload) {
                     cancelPendingClick()
+                    resetMultiTapState()
                     onItemClick(holder.itemView, gi)
+                    return@setOnClickListener
+                }
+                val now = SystemClock.uptimeMillis()
+                if (mLastMultiTapGid == gi.gid && now - mLastMultiTapTime <= mMultiTapCooldown) {
+                    mLastMultiTapTime = now
+                    cancelPendingClick()
                     return@setOnClickListener
                 }
                 if (mPendingClickRunnable != null && mPendingClickGid == gi.gid) {
                     cancelPendingClick()
+                    mLastMultiTapGid = gi.gid
+                    mLastMultiTapTime = now
                     onItemDoubleClick(gi)
                 } else {
                     cancelPendingClick()
+                    resetMultiTapState()
                     val runnable = Runnable {
                         mPendingClickRunnable = null
                         mPendingClickView = null
@@ -529,6 +543,7 @@ class HistoryScene : ToolbarScene() {
             }
             holder.card.setOnLongClickListener {
                 cancelPendingClick()
+                resetMultiTapState()
                 onItemLongClick(gi)
             }
         }
@@ -541,16 +556,23 @@ class HistoryScene : ToolbarScene() {
             mPendingClickGid = -1L
         }
 
+        private fun resetMultiTapState() {
+            mLastMultiTapGid = -1L
+            mLastMultiTapTime = 0L
+        }
+
         override fun onViewRecycled(holder: HistoryHolder) {
             super.onViewRecycled(holder)
             if (mPendingClickView === holder.card) {
                 cancelPendingClick()
+                resetMultiTapState()
             }
         }
 
         override fun onDetachedFromRecyclerView(recyclerView: RecyclerView) {
             super.onDetachedFromRecyclerView(recyclerView)
             cancelPendingClick()
+            resetMultiTapState()
         }
     }
 

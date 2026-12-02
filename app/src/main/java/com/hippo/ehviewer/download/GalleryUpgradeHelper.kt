@@ -19,13 +19,17 @@ import android.app.ForegroundServiceStartNotAllowedException
 import android.content.Context
 import android.content.Intent
 import androidx.core.content.ContextCompat
+import com.hippo.ehviewer.EhApplication
 import com.hippo.ehviewer.EhApplication.Companion.okHttpClient
+import com.hippo.ehviewer.Settings
 import com.hippo.ehviewer.client.EhEngine
 import com.hippo.ehviewer.client.EhRequestBuilder
 import com.hippo.ehviewer.client.EhUrl
 import com.hippo.ehviewer.client.EhUtils
+import com.hippo.ehviewer.client.data.GalleryDetail
 import com.hippo.ehviewer.client.data.GalleryInfo
 import com.hippo.ehviewer.client.parser.GalleryDetailParser
+import com.hippo.ehviewer.client.parser.GalleryDetailUrlParser
 import com.hippo.ehviewer.dao.DownloadInfo
 import com.hippo.ehviewer.spider.SpiderDen
 import com.hippo.ehviewer.spider.SpiderInfo
@@ -40,6 +44,12 @@ import com.hippo.util.runSuspendCatching
 import com.hippo.util.withUIContext
 import com.hippo.yorozuya.FileUtils
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import okhttp3.coroutines.executeAsync
 
 object GalleryUpgradeHelper {
@@ -347,7 +357,200 @@ object GalleryUpgradeHelper {
         }
     }
 
-    private fun readStartPage(gid: Long): Int = SpiderDen.getGalleryDownloadDir(gid)
+    private const val MAX_PARENT_CHAIN_DEPTH = 5
+    private val autoMergeScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val autoMergeChannel = Channel<GalleryInfo>(Channel.UNLIMITED)
+
+    init {
+        autoMergeScope.launch {
+            for (gi in autoMergeChannel) {
+                processQueuedAutoMerge(gi)
+            }
+        }
+    }
+
+    fun scheduleSilentAutoMerge(galleryInfo: GalleryInfo) {
+        autoMergeChannel.trySend(galleryInfo)
+    }
+
+    fun findKnownOldVersionInDownloads(galleryInfo: GalleryInfo): Long? {
+        val selfGid = galleryInfo.gid
+        val detailParent = (galleryInfo as? GalleryDetail)?.parent
+            ?: EhApplication.galleryDetailCache[selfGid]?.parent
+        GalleryDetailUrlParser.parse(detailParent)?.gid?.let { parentGid ->
+            if (parentGid != selfGid && DownloadManager.containDownloadInfo(parentGid)) {
+                return parentGid
+            }
+        }
+        DownloadUpdateChecker.findOutdatedGidForLatest(selfGid)?.let { outdatedGid ->
+            if (outdatedGid != selfGid && DownloadManager.containDownloadInfo(outdatedGid)) {
+                return outdatedGid
+            }
+        }
+        for (info in DownloadManager.allDownloadInfoList) {
+            if (info.gid == selfGid) continue
+            val cachedDetail = EhApplication.galleryDetailCache[info.gid] ?: continue
+            if (cachedDetail.newerVersions.any { it.gid == selfGid }) {
+                return info.gid
+            }
+        }
+        return null
+    }
+
+    suspend fun findOlderVersionInDownloads(
+        galleryInfo: GalleryInfo,
+        spiderInfo: SpiderInfo,
+        hasLocalDownloadFile: Boolean,
+    ): Long? {
+        withUIContext { findKnownOldVersionInDownloads(galleryInfo) }?.let { return it }
+
+        var parentUrl: String? = spiderInfo.parentUrl
+            ?: (galleryInfo as? GalleryDetail)?.parent?.takeIf { it.isNotEmpty() }
+            ?: EhApplication.galleryDetailCache[galleryInfo.gid]?.parent?.takeIf { it.isNotEmpty() }
+
+        if (parentUrl == null && !hasLocalDownloadFile && !galleryInfo.token.isNullOrEmpty()) {
+            val fetched = fetchParentUrl(galleryInfo.gid, galleryInfo.token!!)
+            spiderInfo.parentUrl = fetched.orEmpty()
+            parentUrl = spiderInfo.parentUrl
+        }
+        if (parentUrl.isNullOrEmpty()) {
+            return null
+        }
+
+        val visited = HashSet<Long>().apply { add(galleryInfo.gid) }
+        var currentParentUrl: String? = parentUrl
+        var depth = 0
+        while (!currentParentUrl.isNullOrEmpty() && depth < MAX_PARENT_CHAIN_DEPTH) {
+            val parsed = GalleryDetailUrlParser.parse(currentParentUrl) ?: break
+            if (!visited.add(parsed.gid)) break
+            val inDownloads = withUIContext { DownloadManager.containDownloadInfo(parsed.gid) }
+            if (inDownloads) {
+                return parsed.gid
+            }
+            depth++
+            if (depth >= MAX_PARENT_CHAIN_DEPTH) break
+            val cachedParent = EhApplication.galleryDetailCache[parsed.gid]?.parent
+                ?: readFromCache(parsed.gid)?.parentUrl
+            if (cachedParent != null) {
+                currentParentUrl = cachedParent
+            } else {
+                delay(maxOf(500L, Settings.downloadDelay.toLong()))
+                currentParentUrl = fetchParentUrl(parsed.gid, parsed.token)
+            }
+        }
+        return null
+    }
+
+    private suspend fun fetchParentUrl(gid: Long, token: String): String? {
+        val url = EhUrl.getGalleryDetailUrl(gid, token, 0, false)
+        val request = EhRequestBuilder(url, EhUrl.referer).build()
+        return runSuspendCatching {
+            okHttpClient.newCall(request).executeAsync().use { response ->
+                if (response.code == 429 || response.code == 503 || !response.isSuccessful) {
+                    return@use null
+                }
+                val body = response.body.string()
+                if (body.contains("Your IP address has been temporarily banned", ignoreCase = true) ||
+                    body.contains("excessive pageloads", ignoreCase = true) ||
+                    (body.isEmpty() && !EhUtils.isExHentai)
+                ) {
+                    return@use null
+                }
+                GalleryDetailParser.parseParent(body)
+            }
+        }.getOrElse { e ->
+            if (e is CancellationException) throw e
+            e.printStackTrace()
+            null
+        }
+    }
+
+    private suspend fun processQueuedAutoMerge(gi: GalleryInfo) {
+        runSuspendCatching {
+            delay(350L)
+            val shouldSkipInitial = withUIContext {
+                !DownloadManager.containDownloadInfo(gi.gid) ||
+                    DownloadManager.getPendingUpgradeFrom(gi.gid) != null ||
+                    SpiderQueen.getActiveSpiderQueen(gi.gid) != null
+            }
+            if (shouldSkipInitial) return
+
+            var spiderInfo = readFromCache(gi.gid)
+            if (spiderInfo == null || spiderInfo.parentUrl == null) {
+                val token = gi.token
+                if (!token.isNullOrEmpty()) {
+                    delay(maxOf(1000L, Settings.downloadDelay.toLong()))
+                    val stillEligible = withUIContext {
+                        DownloadManager.containDownloadInfo(gi.gid) &&
+                            DownloadManager.getPendingUpgradeFrom(gi.gid) == null &&
+                            SpiderQueen.getActiveSpiderQueen(gi.gid) == null
+                    }
+                    if (!stillEligible) return
+
+                    val url = EhUrl.getGalleryDetailUrl(
+                        gi.gid,
+                        token,
+                        0,
+                        false,
+                        SpiderQueen.GET_FULL_HASH,
+                    )
+                    val request = EhRequestBuilder(url, EhUrl.referer).build()
+                    val fetchedInfo = okHttpClient.newCall(request).executeAsync().use { response ->
+                        if (response.code == 429 || response.code == 503 || !response.isSuccessful) {
+                            return@use null
+                        }
+                        val body = response.body.string()
+                        if (body.contains("Your IP address has been temporarily banned", ignoreCase = true) ||
+                            body.contains("excessive pageloads", ignoreCase = true) ||
+                            (body.isEmpty() && !EhUtils.isExHentai)
+                        ) {
+                            return@use null
+                        }
+                        val pages = GalleryDetailParser.parsePages(body)
+                        val parentUrl = GalleryDetailParser.parseParent(body).orEmpty()
+                        val info = SpiderInfo(gi.gid, token, pages, parentUrl = parentUrl)
+                        SpiderQueen.readPreviews(body, 0, info)
+                        info.saveToCache()
+                        info
+                    }
+                    if (fetchedInfo != null) {
+                        spiderInfo = fetchedInfo
+                    }
+                }
+            }
+
+            val resolvedSpiderInfo = spiderInfo ?: SpiderInfo(gi.gid, gi.token, 0)
+            val oldGid = findOlderVersionInDownloads(gi, resolvedSpiderInfo, hasLocalDownloadFile = false)
+                ?: return
+            if (oldGid == gi.gid) return
+
+            val canAttach = withUIContext {
+                DownloadManager.containDownloadInfo(gi.gid) &&
+                    DownloadManager.containDownloadInfo(oldGid) &&
+                    SpiderQueen.getActiveSpiderQueen(gi.gid) == null
+            }
+            if (!canAttach) return
+
+            val oldQueen = withUIContext { SpiderQueen.getActiveSpiderQueen(oldGid) }
+            oldQueen?.flushSpiderInfoNow()
+            val oldStartPage = readStartPage(oldGid)
+            if (resolvedSpiderInfo.pages > 0) {
+                resolvedSpiderInfo.upgradeFrom = oldGid
+                val maxPageIndex = (resolvedSpiderInfo.pages - 1).coerceAtLeast(0)
+                resolvedSpiderInfo.startPage = maxOf(resolvedSpiderInfo.startPage, oldStartPage).coerceIn(0, maxPageIndex)
+                resolvedSpiderInfo.saveToCache()
+            }
+            DownloadManager.recordPendingUpgradeFrom(gi.gid, oldGid)
+            withUIContext {
+                DownloadManager.attachAutoMergeUpgrade(oldGid, gi.gid)
+            }
+        }.onFailure { e ->
+            if (e is CancellationException) throw e
+            e.printStackTrace()
+        }
+    }
+
+    internal fun readStartPage(gid: Long): Int = SpiderDen.getGalleryDownloadDir(gid)
         ?.findFile(SpiderQueen.SPIDER_INFO_FILENAME)
         ?.let { readFromUniFile(it)?.startPage }
         ?: readFromCache(gid)?.startPage

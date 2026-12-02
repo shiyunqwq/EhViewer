@@ -73,6 +73,7 @@ object DownloadUpdateChecker {
     private val lock = Any()
     private var outdated: MutableSet<Long>? = null
     private var hasChecked = false
+    private val latestToOldGid = ConcurrentHashMap<Long, Long>()
 
     class Result(
         val total: Int,
@@ -120,12 +121,15 @@ object DownloadUpdateChecker {
     }
 
     fun removeOutdated(context: Context, gid: Long) {
+        latestToOldGid.entries.removeIf { it.value == gid }
         val set = ensureLoaded(context)
         val removed = synchronized(lock) { set.remove(gid) }
         if (removed) {
             save(context)
         }
     }
+
+    fun findOutdatedGidForLatest(latestGid: Long): Long? = latestToOldGid[latestGid]
 
     /**
      * Check every gallery in [infos] serially with throttling and backoff. Results are saved
@@ -178,6 +182,7 @@ object DownloadUpdateChecker {
                                 consecutiveFailures = 0
                                 synchronized(lock) { set.add(info.gid) }
                                 latestVersions[info.gid] = checkOutcome.latestGid to checkOutcome.latestToken
+                                latestToOldGid[checkOutcome.latestGid] = info.gid
                                 found.incrementAndGet()
                                 onFoundUpdate?.invoke(info.gid, checkOutcome.latestGid, checkOutcome.latestToken)
                                 if (onFoundUpdate != null) {

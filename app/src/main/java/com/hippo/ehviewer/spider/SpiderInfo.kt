@@ -41,6 +41,7 @@ class SpiderInfo(
     var previewPages: Int = -1,
     var previewPerPage: Int = -1,
     var upgradeFrom: Long? = null,
+    var parentUrl: String? = null,
 )
 
 private val cbor = Cbor { ignoreUnknownKeys = true }

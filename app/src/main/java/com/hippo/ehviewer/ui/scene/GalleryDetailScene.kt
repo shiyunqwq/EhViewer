@@ -86,6 +86,7 @@ import com.hippo.ehviewer.client.EhTagDatabase.isTranslatable
 import com.hippo.ehviewer.client.EhTagDatabase.namespaceToPrefix
 import com.hippo.ehviewer.client.EhUrl
 import com.hippo.ehviewer.client.EhUtils
+import com.hippo.ehviewer.client.TitleTokenizer
 import com.hippo.ehviewer.client.data.GalleryComment
 import com.hippo.ehviewer.client.data.GalleryCommentList
 import com.hippo.ehviewer.client.data.GalleryDetail
@@ -132,6 +133,7 @@ import com.hippo.widget.ObservedTextView
 import com.hippo.widget.SimpleGridAutoSpanLayout
 import com.hippo.yorozuya.FileUtils
 import com.hippo.yorozuya.IntIdGenerator
+import com.hippo.yorozuya.LayoutUtils
 import com.hippo.yorozuya.SimpleHandler
 import com.hippo.yorozuya.ViewUtils
 import com.hippo.yorozuya.collect.IntList
@@ -555,6 +557,7 @@ class GalleryDetailScene :
         mDownload!!.setOnClickListener(this)
         mDownload!!.setOnLongClickListener(this)
         mRead!!.setOnClickListener(this)
+        mTitle!!.setOnLongClickListener(this)
         mUploader!!.setOnLongClickListener(this)
         mBelowHeader = view.findViewById(R.id.below_header)
         mLeftDetailContent = view.findViewById(R.id.left_detail_content)
@@ -1609,6 +1612,90 @@ class GalleryDetailScene :
             .show()
     }
 
+    private fun showTitleSearchDialog() {
+        val context = context ?: return
+        val tokens = galleryInfo?.let { TitleTokenizer.tokenize(it) }.orEmpty().ifEmpty {
+            mTitle?.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+                ?.let { TitleTokenizer.tokenize(it) }.orEmpty()
+        }
+        if (tokens.isEmpty()) {
+            return
+        }
+
+        val container = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            val pad = LayoutUtils.dp2pix(context, 16f)
+            setPadding(pad, pad, pad, pad)
+        }
+
+        val hintView = TextView(context).apply {
+            setText(R.string.search_title_dialog_hint)
+            setPadding(0, 0, 0, LayoutUtils.dp2pix(context, 8f))
+        }
+        container.addView(
+            hintView,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ),
+        )
+
+        val wrapLayout = AutoWrapLayout(context)
+        val chipBgColor = context.theme.resolveColor(R.attr.tagBackgroundColor)
+        val inflater = LayoutInflater.from(context)
+
+        val scrollView = ScrollView(context).apply {
+            addView(
+                container,
+                ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ),
+            )
+        }
+
+        val dialog = AlertDialog.Builder(context)
+            .setTitle(R.string.search_title_action)
+            .setView(scrollView)
+            .setNegativeButton(android.R.string.cancel, null)
+            .create()
+
+        for (token in tokens) {
+            val chip = inflater.inflate(R.layout.item_gallery_tag, wrapLayout, false) as TextView
+            chip.text = token
+            chip.backgroundTintList = ColorStateList.valueOf(chipBgColor)
+            chip.isSingleLine = false
+            chip.maxLines = 3
+            chip.ellipsize = null
+            chip.isClickable = true
+            chip.isFocusable = true
+            chip.setOnClickListener {
+                dialog.dismiss()
+                val searchKeyword = if (token.startsWith('-') || token.startsWith('~') || token.endsWith('$')) {
+                    "\"$token\""
+                } else {
+                    token
+                }
+                val lub = ListUrlBuilder().apply {
+                    mode = ListUrlBuilder.MODE_NORMAL
+                    keyword = searchKeyword
+                }
+                GalleryListScene.startScene(this, lub)
+            }
+            wrapLayout.addView(chip)
+        }
+
+        container.addView(
+            wrapLayout,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ),
+        )
+
+        dialog.show()
+    }
+
     private fun showFilterUploaderDialog() {
         val context = context
         val uploader = uploader
@@ -1737,7 +1824,10 @@ class GalleryDetailScene :
 
     override fun onLongClick(v: View): Boolean {
         val activity = mainActivity ?: return false
-        if (mUploader === v) {
+        if (mTitle === v) {
+            showTitleSearchDialog()
+            return true
+        } else if (mUploader === v) {
             if (uploader.isNullOrEmpty() || disowned) {
                 return false
             }

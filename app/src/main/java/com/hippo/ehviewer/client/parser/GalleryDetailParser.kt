@@ -68,6 +68,7 @@ object GalleryDetailParser {
     private val PATTERN_PREVIEW =
         Regex("<a href=\"([^\"]+)\">(?:<div>)?<div title=\"Page (\\d+)(?:[^\"]+\"){2}\\D+(\\d+)\\D+(\\d+)[^(]+\\(([^)]+)\\)(?: -(\\d+))?(?:.*?data-orghash=\"([^\"]+)\")?")
     private val PATTERN_NEWER_DATE = Regex(", added (.+?)<br />")
+    private val PATTERN_PARENT = Regex("""<td[^<>]*>\s*Parent:\s*</td>\s*<td[^<>]*>\s*<a[^<>]*href="([^"]+)"[^<>]*>""", RegexOption.IGNORE_CASE)
     private val PATTERN_FAVORITE_SLOT =
         Regex("/fav.png\\); background-position:0px -(\\d+)px")
     private val EMPTY_GALLERY_TAG_GROUP_ARRAY = arrayOf<GalleryTagGroup>()
@@ -498,6 +499,8 @@ object GalleryDetailParser {
     @Throws(ParseException::class)
     fun parsePages(body: String): Int = PATTERN_PAGES.find(body)?.groupValues?.get(1)?.toIntOrNull()
         ?: throw ParseException("Parse pages error")
+
+    fun parseParent(body: String): String? = PATTERN_PARENT.find(body)?.groupValues?.get(1)?.trim()?.takeIf { it.isNotEmpty() }
 
     /**
      * Parse previews with regular expressions

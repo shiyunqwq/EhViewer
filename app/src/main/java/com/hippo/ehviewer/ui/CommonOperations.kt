@@ -32,6 +32,8 @@ import com.hippo.ehviewer.client.EhRequest
 import com.hippo.ehviewer.client.data.GalleryInfo
 import com.hippo.ehviewer.download.DownloadManager
 import com.hippo.ehviewer.download.DownloadService
+import com.hippo.ehviewer.download.DownloadUpdateChecker
+import com.hippo.ehviewer.download.GalleryUpgradeHelper
 import com.hippo.ehviewer.ui.scene.BaseScene
 import com.hippo.unifile.UniFile
 import com.hippo.util.isAtLeastT
@@ -217,11 +219,7 @@ object CommonOperations {
         if (justStart) {
             // Got default label
             for (gi in toAdd) {
-                val intent = Intent(activity, DownloadService::class.java)
-                intent.action = DownloadService.ACTION_START
-                intent.putExtra(DownloadService.KEY_LABEL, label)
-                intent.putExtra(DownloadService.KEY_GALLERY_INFO, gi)
-                ContextCompat.startForegroundService(activity, intent)
+                enqueueDownloadStart(activity, gi, label)
             }
             // Notify
             activity.showTip(R.string.added_to_download_list, BaseScene.LENGTH_SHORT)
@@ -246,11 +244,7 @@ object CommonOperations {
                     }
                     // Start download
                     for (gi in toAdd) {
-                        val intent = Intent(activity, DownloadService::class.java)
-                        intent.action = DownloadService.ACTION_START
-                        intent.putExtra(DownloadService.KEY_LABEL, label1)
-                        intent.putExtra(DownloadService.KEY_GALLERY_INFO, gi)
-                        ContextCompat.startForegroundService(activity, intent)
+                        enqueueDownloadStart(activity, gi, label1)
                     }
                     // Save settings
                     if (builder?.isChecked == true) {
@@ -267,6 +261,23 @@ object CommonOperations {
             )
                 .setTitle(R.string.download)
                 .show()
+        }
+    }
+
+    private fun enqueueDownloadStart(activity: MainActivity, gi: GalleryInfo, label: String?) {
+        val oldGid = GalleryUpgradeHelper.findKnownOldVersionInDownloads(gi)
+        val intent = Intent(activity, DownloadService::class.java)
+        intent.action = DownloadService.ACTION_START
+        intent.putExtra(DownloadService.KEY_LABEL, label)
+        intent.putExtra(DownloadService.KEY_GALLERY_INFO, gi)
+        if (oldGid != null && oldGid != gi.gid) {
+            DownloadManager.recordPendingUpgradeFrom(gi.gid, oldGid)
+            intent.putExtra(DownloadService.KEY_UPGRADE_FROM, oldGid)
+            DownloadUpdateChecker.removeOutdated(activity, oldGid)
+        }
+        ContextCompat.startForegroundService(activity, intent)
+        if (oldGid == null) {
+            GalleryUpgradeHelper.scheduleSilentAutoMerge(gi)
         }
     }
 

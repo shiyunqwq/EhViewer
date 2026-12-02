@@ -238,6 +238,8 @@
     <string name="filter_removed">Blocker removed</string>
     <string name="filter_title_action">Block title</string>
     <string name="filter_title_dialog_hint">Tap a token to block or unblock it</string>
+    <string name="search_title_action">Title token search</string>
+    <string name="search_title_dialog_hint">Tap a token to search</string>
     <string name="copy_trans">Copy translation</string>
     <string name="show_definition">Show definition</string>
     <string name="filter_the_tag">Block the tag \"%s\"?</string>

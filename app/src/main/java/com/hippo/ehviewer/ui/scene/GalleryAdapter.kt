@@ -17,6 +17,7 @@ package com.hippo.ehviewer.ui.scene
 
 import android.annotation.SuppressLint
 import android.content.res.Resources
+import android.os.SystemClock
 import android.text.TextUtils
 import android.util.TypedValue.COMPLEX_UNIT_PX
 import android.view.LayoutInflater
@@ -59,9 +60,12 @@ internal abstract class GalleryAdapter(
     private var mGirdDecoration: MarginItemDecoration? = null
     private var mType = TYPE_INVALID
     private val mDoubleTapTimeout = ViewConfiguration.getDoubleTapTimeout().toLong()
+    private val mMultiTapCooldown = maxOf(mDoubleTapTimeout, 500L)
     private var mPendingClickRunnable: Runnable? = null
     private var mPendingClickView: View? = null
     private var mPendingClickPosition: Int = RecyclerView.NO_POSITION
+    private var mLastMultiTapKey: Long = Long.MIN_VALUE
+    private var mLastMultiTapTime: Long = 0L
 
     var type: Int
         get() = mType
@@ -175,14 +179,25 @@ internal abstract class GalleryAdapter(
             }
             if (!isDoubleClickEnabled()) {
                 cancelPendingClick()
+                resetMultiTapState()
                 onItemClick(holder.itemView, pos)
+                return@setOnClickListener
+            }
+            val itemKey = getDataAt(pos)?.gid ?: pos.toLong()
+            val now = SystemClock.uptimeMillis()
+            if (mLastMultiTapKey == itemKey && now - mLastMultiTapTime <= mMultiTapCooldown) {
+                mLastMultiTapTime = now
+                cancelPendingClick()
                 return@setOnClickListener
             }
             if (mPendingClickRunnable != null && mPendingClickPosition == pos) {
                 cancelPendingClick()
+                mLastMultiTapKey = itemKey
+                mLastMultiTapTime = now
                 onItemDoubleClick(holder.itemView, pos)
             } else {
                 cancelPendingClick()
+                resetMultiTapState()
                 val itemView = holder.itemView
                 val runnable = Runnable {
                     mPendingClickRunnable = null
@@ -198,6 +213,7 @@ internal abstract class GalleryAdapter(
         }
         holder.card.setOnLongClickListener {
             cancelPendingClick()
+            resetMultiTapState()
             onItemLongClick(
                 holder.itemView,
                 holder.bindingAdapterPosition,
@@ -214,16 +230,23 @@ internal abstract class GalleryAdapter(
         mPendingClickPosition = RecyclerView.NO_POSITION
     }
 
+    private fun resetMultiTapState() {
+        mLastMultiTapKey = Long.MIN_VALUE
+        mLastMultiTapTime = 0L
+    }
+
     override fun onViewRecycled(holder: GalleryHolder) {
         super.onViewRecycled(holder)
         if (mPendingClickView === holder.card) {
             cancelPendingClick()
+            resetMultiTapState()
         }
     }
 
     override fun onDetachedFromRecyclerView(recyclerView: RecyclerView) {
         super.onDetachedFromRecyclerView(recyclerView)
         cancelPendingClick()
+        resetMultiTapState()
     }
 
     open fun isDoubleClickEnabled(): Boolean = false

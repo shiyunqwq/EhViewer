@@ -15,11 +15,13 @@
  */
 package com.hippo.ehviewer.download
 
+import android.content.Context
 import android.util.Log
 import android.util.SparseLongArray
 import androidx.collection.LongSparseArray
 import androidx.collection.keyIterator
 import androidx.core.util.size
+import com.hippo.ehviewer.EhApplication.Companion.application
 import com.hippo.ehviewer.EhDB
 import com.hippo.ehviewer.client.data.GalleryInfo
 import com.hippo.ehviewer.dao.DownloadInfo
@@ -56,6 +58,8 @@ object DownloadManager : OnSpiderListener {
     // All download dirname
     private val mAllDownloadDirname = ConcurrentHashMap<Long, String>()
     private val mCleanupScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val mPendingUpgradeLock = Any()
+    private var mPendingUpgradeMap: MutableMap<Long, Long>? = null
 
     // All labels without default label
     private val mLabelList: MutableList<DownloadLabel>
@@ -137,6 +141,48 @@ object DownloadManager : OnSpiderListener {
     fun removeDownloadDirname(gid: Long) {
         mAllDownloadDirname.remove(gid)
         EhDB.removeDownloadDirname(gid)
+    }
+
+    private fun pendingUpgradePrefs() =
+        application.getSharedPreferences("download_pending_upgrade_from", Context.MODE_PRIVATE)
+
+    private fun ensurePendingUpgradeLoaded(): MutableMap<Long, Long> = synchronized(mPendingUpgradeLock) {
+        mPendingUpgradeMap ?: run {
+            val map = HashMap<Long, Long>()
+            for ((k, v) in pendingUpgradePrefs().all) {
+                val newGid = k.toLongOrNull() ?: continue
+                val oldGid = (v as? Number)?.toLong() ?: continue
+                if (newGid > 0L && oldGid > 0L && newGid != oldGid) {
+                    map[newGid] = oldGid
+                }
+            }
+            mPendingUpgradeMap = map
+            map
+        }
+    }
+
+    fun recordPendingUpgradeFrom(newGid: Long, oldGid: Long) {
+        if (newGid <= 0L || oldGid <= 0L || newGid == oldGid) return
+        val map = ensurePendingUpgradeLoaded()
+        synchronized(mPendingUpgradeLock) {
+            map[newGid] = oldGid
+        }
+        pendingUpgradePrefs().edit().putLong(newGid.toString(), oldGid).apply()
+    }
+
+    fun getPendingUpgradeFrom(newGid: Long): Long? {
+        if (newGid <= 0L) return null
+        val map = ensurePendingUpgradeLoaded()
+        return synchronized(mPendingUpgradeLock) { map[newGid] }
+    }
+
+    fun clearPendingUpgradeFrom(newGid: Long) {
+        if (newGid <= 0L) return
+        val map = ensurePendingUpgradeLoaded()
+        val removed = synchronized(mPendingUpgradeLock) { map.remove(newGid) != null }
+        if (removed) {
+            pendingUpgradePrefs().edit().remove(newGid.toString()).apply()
+        }
     }
 
     private fun getInfoListForLabel(label: String?): LinkedList<DownloadInfo>? = if (label == null) {
@@ -236,6 +282,7 @@ object DownloadManager : OnSpiderListener {
                 val currentTask = mCurrentTask!!
                 val oldLabel = mAllInfoMap[upgradeFrom]?.label
                 val replaced = detachUpgradedOldInfo(upgradeFrom)
+                DownloadUpdateChecker.removeOutdated(application, upgradeFrom)
                 var labelChanged = false
                 if (currentTask.label == null && oldLabel != null) {
                     val dstList = getInfoListForLabel(oldLabel)
@@ -265,6 +312,7 @@ object DownloadManager : OnSpiderListener {
             if (upgradeFrom > 0L && upgradeFrom != galleryInfo.gid) {
                 val oldLabel = mAllInfoMap[upgradeFrom]?.label
                 replaced = detachUpgradedOldInfo(upgradeFrom)
+                DownloadUpdateChecker.removeOutdated(application, upgradeFrom)
                 if (info.label == null && oldLabel != null) {
                     val dstList = getInfoListForLabel(oldLabel)
                     if (dstList != null) {
@@ -307,9 +355,13 @@ object DownloadManager : OnSpiderListener {
                 ensureDownload()
             }
         } else {
+            val effectiveUpgradeFrom = if (upgradeFrom > 0L && upgradeFrom != galleryInfo.gid) upgradeFrom else -1L
+            val oldLabel = if (effectiveUpgradeFrom > 0L) mAllInfoMap[effectiveUpgradeFrom]?.label else null
+            val targetLabel = if (label == null && oldLabel != null && getInfoListForLabel(oldLabel) != null) oldLabel else label
+
             // It is new download info
             info = DownloadInfo(galleryInfo)
-            info.label = label
+            info.label = targetLabel
             info.state = DownloadInfo.STATE_WAIT
             val preserveTime = time > 0L
             info.time = if (preserveTime) time else System.currentTimeMillis()
@@ -317,11 +369,17 @@ object DownloadManager : OnSpiderListener {
             // Add to label download list
             val list = getInfoListForLabel(info.label)
             if (list == null) {
-                Log.e(TAG, "Can't find download info list with label: $label")
+                Log.e(TAG, "Can't find download info list with label: $targetLabel")
                 return
             }
             // Upgrade: replace the old version in place instead of keeping both
-            val replaced = upgradeFrom > 0L && upgradeFrom != galleryInfo.gid && detachUpgradedOldInfo(upgradeFrom)
+            val replaced = if (effectiveUpgradeFrom > 0L) {
+                recordPendingUpgradeFrom(galleryInfo.gid, effectiveUpgradeFrom)
+                DownloadUpdateChecker.removeOutdated(application, effectiveUpgradeFrom)
+                detachUpgradedOldInfo(effectiveUpgradeFrom)
+            } else {
+                false
+            }
             if (preserveTime) {
                 list.add(info)
                 list.sortByDateDescending()
@@ -361,6 +419,7 @@ object DownloadManager : OnSpiderListener {
         var update = false
         for (i in 0 until gidList.size) {
             val gid = gidList[i]
+            clearPendingUpgradeFrom(gid)
             val info = mAllInfoMap[gid]
             if (null == info) {
                 Log.d(TAG, "Can't get download info with gid: $gid")
@@ -546,6 +605,32 @@ object DownloadManager : OnSpiderListener {
         ensureDownload()
     }
 
+    fun attachAutoMergeUpgrade(oldGid: Long, newGid: Long) {
+        if (oldGid <= 0L || oldGid == newGid) return
+        val oldLabel = mAllInfoMap[oldGid]?.label
+        val newInfo = mAllInfoMap[newGid]
+        val replaced = detachUpgradedOldInfo(oldGid)
+        var labelChanged = false
+        if (newInfo != null && newInfo.label == null && oldLabel != null) {
+            val dstList = getInfoListForLabel(oldLabel)
+            if (dstList != null) {
+                mDefaultInfoList.remove(newInfo)
+                newInfo.label = oldLabel
+                dstList.add(newInfo)
+                dstList.sortByDateDescending()
+                EhDB.putDownloadInfo(newInfo)
+                labelChanged = true
+            }
+        }
+        DownloadUpdateChecker.removeOutdated(application, oldGid)
+        if (replaced || labelChanged) {
+            for (l in mDownloadInfoListeners) {
+                l!!.onReload()
+            }
+        }
+        ensureDownload()
+    }
+
     fun stopCurrentDownload() {
         val info = stopCurrentDownloadInternal()
         if (info != null) {
@@ -634,6 +719,7 @@ object DownloadManager : OnSpiderListener {
     }
 
     fun deleteDownload(gid: Long) {
+        clearPendingUpgradeFrom(gid)
         stopDownloadInternal(gid)
         val info = mAllInfoMap[gid]
         if (info != null) {
@@ -666,6 +752,7 @@ object DownloadManager : OnSpiderListener {
         stopRangeDownloadInternal(gidList)
         for (i in 0 until gidList.size) {
             val gid = gidList[i]
+            clearPendingUpgradeFrom(gid)
             val info = mAllInfoMap[gid]
             if (null == info) {
                 Log.d(TAG, "Can't get download info with gid: $gid")
@@ -1277,8 +1364,11 @@ object DownloadManager : OnSpiderListener {
                             }
                         }
                         // Overwrite original gallery by removing it once the upgraded gallery completes
-                        if (info.state == DownloadInfo.STATE_FINISH && completedUpgradeFrom != null && completedUpgradeFrom != info.gid) {
-                            removeUpgradedOldGallery(completedUpgradeFrom)
+                        if (info.state == DownloadInfo.STATE_FINISH) {
+                            clearPendingUpgradeFrom(info.gid)
+                            if (completedUpgradeFrom != null && completedUpgradeFrom != info.gid) {
+                                removeUpgradedOldGallery(completedUpgradeFrom)
+                            }
                         }
                         // Start next download
                         ensureDownload()
