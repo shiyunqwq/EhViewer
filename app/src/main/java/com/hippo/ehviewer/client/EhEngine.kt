@@ -22,6 +22,7 @@ import com.hippo.ehviewer.EhApplication.Companion.application
 import com.hippo.ehviewer.GetText
 import com.hippo.ehviewer.R
 import com.hippo.ehviewer.Settings
+import com.hippo.ehviewer.notification.EhAlertNotifier
 import com.hippo.ehviewer.client.data.GalleryCommentList
 import com.hippo.ehviewer.client.data.GalleryDetail
 import com.hippo.ehviewer.client.data.GalleryInfo
@@ -84,6 +85,13 @@ private val MEDIA_TYPE_JPEG: MediaType = "image/jpeg".toMediaType()
 private var sEhFilter = EhFilter
 
 private fun rethrowExactly(code: Int, body: String, e: Throwable) {
+    if (code == 429 ||
+        body.contains("temporarily banned", ignoreCase = true) ||
+        body.contains("excessive pageloads", ignoreCase = true)
+    ) {
+        EhAlertNotifier.notifyIpBanned(body)
+    }
+
     // Check sad panda (without panda)
     if (body.isEmpty()) {
         if (EhUtils.isExHentai) {

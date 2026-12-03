@@ -35,6 +35,7 @@ import com.hippo.ehviewer.client.parser.GalleryDetailParser
 import com.hippo.ehviewer.client.parser.GalleryPageUrlParser
 import com.hippo.ehviewer.download.DownloadManager
 import com.hippo.ehviewer.download.GalleryUpgradeHelper
+import com.hippo.ehviewer.notification.EhAlertNotifier
 import com.hippo.image.Image
 import com.hippo.unifile.UniFile
 import com.hippo.util.ExceptionUtils
@@ -480,8 +481,13 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
         ?: readFromCache(galleryInfo.gid)?.takeIf { it.gid == galleryInfo.gid && it.token == galleryInfo.token }
 
     private fun isIpBanned(code: Int, body: String): Boolean {
-        if (code == 429) return true
-        if (body.contains("Your IP address has been temporarily banned", ignoreCase = true)) return true
+        if (code == 429 ||
+            body.contains("Your IP address has been temporarily banned", ignoreCase = true) ||
+            body.contains("excessive pageloads", ignoreCase = true)
+        ) {
+            EhAlertNotifier.notifyIpBanned(body)
+            return true
+        }
         if (body.isEmpty() && !isExHentai) return true
         return false
     }
@@ -579,6 +585,7 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
         return runSuspendCatching {
             plainTextOkHttpClient.newCall(request).executeAsync().use { response ->
                 val body = response.body.string()
+                if (isIpBanned(response.code, body)) return@use null
                 readPreviews(body, previewIndex, mSpiderInfo)
                 mSpiderInfo.pTokenMap[index]
             }
@@ -1142,7 +1149,10 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
         fun getActiveSpiderQueen(gid: Long): SpiderQueen? = sQueenMap[gid]
 
         private fun check509(url: String) {
-            if (URL_509_PATTERN in url) throw QuotaExceededException()
+            if (URL_509_PATTERN in url) {
+                EhAlertNotifier.notifyQuotaExceeded()
+                throw QuotaExceededException()
+            }
         }
 
         fun obtainSpiderQueen(galleryInfo: GalleryInfo, @Mode mode: Int): SpiderQueen {

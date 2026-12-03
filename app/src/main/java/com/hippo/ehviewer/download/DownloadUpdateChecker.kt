@@ -23,6 +23,7 @@ import com.hippo.ehviewer.client.EhRequestBuilder
 import com.hippo.ehviewer.client.EhUrl
 import com.hippo.ehviewer.client.EhUtils
 import com.hippo.ehviewer.client.data.GalleryInfo
+import com.hippo.ehviewer.notification.EhAlertNotifier
 import com.hippo.util.runSuspendCatching
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
@@ -247,6 +248,7 @@ object DownloadUpdateChecker {
             checkOkHttpClient.newCall(request).executeAsync().use { response ->
                 if (response.code == 429 || response.code == 503) {
                     rateLimited.set(true)
+                    if (response.code == 429) EhAlertNotifier.notifyIpBanned(null)
                     return@use SingleOutcome.Failed
                 }
                 val body = response.body.string()
@@ -258,6 +260,7 @@ object DownloadUpdateChecker {
                     (body.isEmpty() && !EhUtils.isExHentai)
                 ) {
                     rateLimited.set(true)
+                    if (body.isNotEmpty()) EhAlertNotifier.notifyIpBanned(body)
                     return@use SingleOutcome.Failed
                 }
                 val gndIndex = body.indexOf(GND_MARKER)

@@ -26,6 +26,7 @@ import androidx.preference.Preference
 import com.hippo.ehviewer.AppConfig
 import com.hippo.ehviewer.R
 import com.hippo.ehviewer.Settings
+import com.hippo.ehviewer.keepalive.KeepAlive
 import com.hippo.ehviewer.ui.keepNoMediaFileStatus
 import com.hippo.ehviewer.ui.scene.BaseScene
 import com.hippo.unifile.UniFile
@@ -34,6 +35,7 @@ import com.hippo.util.launchNonCancellable
 
 class DownloadFragment : BasePreferenceFragment() {
     private var mDownloadLocation: Preference? = null
+    private var mBatteryOptimization: Preference? = null
     private var pickImageDirLauncher = registerForActivityResult<Uri?, Uri>(
         ActivityResultContracts.OpenDocumentTree(),
     ) { treeUri: Uri? ->
@@ -67,6 +69,10 @@ class DownloadFragment : BasePreferenceFragment() {
         val preloadImage = findPreference<Preference>(Settings.KEY_PRELOAD_IMAGE)
         val downloadOriginImage = findPreference<Preference>(Settings.KEY_DOWNLOAD_ORIGIN_IMAGE)
         mDownloadLocation?.onPreferenceClickListener = this
+        mBatteryOptimization = findPreference(Settings.KEY_BATTERY_OPTIMIZATION)
+        mBatteryOptimization?.onPreferenceClickListener = this
+        findPreference<Preference>(Settings.KEY_STARTUP_MANAGER)?.onPreferenceClickListener = this
+        findPreference<Preference>(Settings.KEY_KEEP_ALIVE)?.onPreferenceChangeListener = this
         mediaScan!!.onPreferenceChangeListener = this
         multiThreadDownload!!.setSummaryProvider {
             getString(R.string.settings_download_concurrency_summary, (it as ListPreference).entry)
@@ -83,9 +89,21 @@ class DownloadFragment : BasePreferenceFragment() {
         onUpdateDownloadLocation()
     }
 
+    override fun onResume() {
+        super.onResume()
+        mBatteryOptimization?.setSummary(
+            if (KeepAlive.isIgnoringBatteryOptimizations(requireContext())) {
+                R.string.settings_battery_optimization_summary_on
+            } else {
+                R.string.settings_battery_optimization_summary_off
+            },
+        )
+    }
+
     override fun onDestroy() {
         super.onDestroy()
         mDownloadLocation = null
+        mBatteryOptimization = null
     }
 
     private fun onUpdateDownloadLocation() {
@@ -101,6 +119,14 @@ class DownloadFragment : BasePreferenceFragment() {
 
     override fun onPreferenceClick(preference: Preference): Boolean {
         val key = preference.key
+        if (Settings.KEY_BATTERY_OPTIMIZATION == key) {
+            KeepAlive.requestIgnoreBatteryOptimizations(requireActivity())
+            return true
+        }
+        if (Settings.KEY_STARTUP_MANAGER == key) {
+            KeepAlive.openStartupManager(requireActivity())
+            return true
+        }
         if (Settings.KEY_DOWNLOAD_LOCATION == key) {
             val file = Settings.downloadLocation
             if (file != null &&
@@ -145,6 +171,12 @@ class DownloadFragment : BasePreferenceFragment() {
 
     override fun onPreferenceChange(preference: Preference, newValue: Any): Boolean {
         val key = preference.key
+        if (Settings.KEY_KEEP_ALIVE == key) {
+            if (newValue is Boolean) {
+                KeepAlive.update(requireContext(), newValue)
+            }
+            return true
+        }
         if (Settings.KEY_MEDIA_SCAN == key) {
             if (newValue is Boolean) {
                 lifecycleScope.launchNonCancellable {

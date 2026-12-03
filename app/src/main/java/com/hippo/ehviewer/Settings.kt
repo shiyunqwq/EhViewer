@@ -183,6 +183,11 @@ object Settings {
     private const val KEY_DOWNLOAD_SAVE_FRAGMENT = "image_fragment"
     const val KEY_MEDIA_SCAN = "media_scan"
     private const val DEFAULT_MEDIA_SCAN = false
+    const val KEY_KEEP_ALIVE = "keep_alive"
+    private const val DEFAULT_KEEP_ALIVE = true
+    const val KEY_BATTERY_OPTIMIZATION = "battery_optimization"
+    const val KEY_STARTUP_MANAGER = "startup_manager"
+    private const val KEY_KEEP_ALIVE_TIP = "keep_alive_tip"
     const val KEY_MULTI_THREAD_DOWNLOAD = "download_thread"
     private const val DEFAULT_MULTI_THREAD_DOWNLOAD = 3
     const val KEY_DOWNLOAD_DELAY = "download_delay_2"
@@ -885,6 +890,15 @@ object Settings {
 
     val mediaScan: Boolean
         get() = getBoolean(KEY_MEDIA_SCAN, DEFAULT_MEDIA_SCAN)
+
+    val keepAlive: Boolean
+        get() = getBoolean(KEY_KEEP_ALIVE, DEFAULT_KEEP_ALIVE)
+
+    val keepAliveTip: Boolean
+        get() = getBoolean(KEY_KEEP_ALIVE_TIP, false)
+    fun putKeepAliveTip(value: Boolean) {
+        putBoolean(KEY_KEEP_ALIVE_TIP, value)
+    }
 
     val downloadThreadCount: Int
         get() = getIntFromStr(KEY_MULTI_THREAD_DOWNLOAD, DEFAULT_MULTI_THREAD_DOWNLOAD)

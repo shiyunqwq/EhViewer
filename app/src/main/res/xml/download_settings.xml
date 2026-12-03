@@ -23,6 +23,26 @@
         app:iconSpaceReserved="false" />
 
     <SwitchPreferenceCompat
+        android:defaultValue="true"
+        android:key="keep_alive"
+        android:title="@string/settings_keep_alive"
+        app:iconSpaceReserved="false"
+        app:summaryOff="@string/settings_keep_alive_summary_off"
+        app:summaryOn="@string/settings_keep_alive_summary_on" />
+
+    <Preference
+        android:key="battery_optimization"
+        android:title="@string/settings_battery_optimization"
+        app:iconSpaceReserved="false" />
+
+    <Preference
+        android:key="startup_manager"
+        android:summary="@string/settings_startup_manager_summary"
+        android:title="@string/settings_startup_manager"
+        app:iconSpaceReserved="false"
+        app:singleLineTitle="false" />
+
+    <SwitchPreferenceCompat
         android:defaultValue="false"
         android:key="media_scan"
         android:title="@string/settings_download_media_scan"

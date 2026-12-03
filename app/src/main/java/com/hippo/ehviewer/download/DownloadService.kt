@@ -16,12 +16,17 @@
 package com.hippo.ehviewer.download
 
 import android.Manifest
+import android.app.Notification
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.net.wifi.WifiManager
+import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.IntDef
@@ -31,10 +36,12 @@ import androidx.core.app.NotificationChannelCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
+import androidx.core.content.getSystemService
 import com.hippo.ehviewer.R
 import com.hippo.ehviewer.client.EhUtils
 import com.hippo.ehviewer.client.data.GalleryInfo
 import com.hippo.ehviewer.dao.DownloadInfo
+import com.hippo.ehviewer.notification.EhAlertNotifier
 import com.hippo.ehviewer.ui.MainActivity
 import com.hippo.ehviewer.ui.scene.DownloadsScene
 import com.hippo.scene.StageActivity
@@ -51,11 +58,46 @@ class DownloadService :
     private var mDownloadManager: DownloadManager? = null
     private var mDownloadingBuilder: NotificationCompat.Builder? = null
     private var mDownloadedBuilder: NotificationCompat.Builder? = null
-    private var m509dBuilder: NotificationCompat.Builder? = null
     private var mDownloadingDelay: NotificationDelay? = null
     private var mDownloadedDelay: NotificationDelay? = null
-    private var m509Delay: NotificationDelay? = null
     private var mChannelID: String? = null
+    private var mWakeLock: PowerManager.WakeLock? = null
+    private var mWifiLock: WifiManager.WifiLock? = null
+    private var mLastLockTime = 0L
+
+    /**
+     * Keep CPU and Wi-Fi awake while downloading, so downloads continue when the screen is off.
+     * The wake lock has a timeout and is refreshed on progress, in case the service leaks.
+     */
+    private fun acquireLocks() {
+        val now = SystemClock.elapsedRealtime()
+        if (mWakeLock?.isHeld == true && now - mLastLockTime < LOCK_REFRESH_INTERVAL) return
+        mLastLockTime = now
+        runCatching {
+            val wakeLock = mWakeLock ?: getSystemService<PowerManager>()
+                ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "EhViewer:download")
+                ?.apply { setReferenceCounted(false) }
+                ?.also { mWakeLock = it }
+            wakeLock?.acquire(WAKE_LOCK_TIMEOUT)
+            val wifiMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                @Suppress("DEPRECATION")
+                WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            }
+            val wifiLock = mWifiLock ?: applicationContext.getSystemService<WifiManager>()
+                ?.createWifiLock(wifiMode, "EhViewer:download")
+                ?.apply { setReferenceCounted(false) }
+                ?.also { mWifiLock = it }
+            if (wifiLock != null && !wifiLock.isHeld) wifiLock.acquire()
+        }
+    }
+
+    private fun releaseLocks() {
+        runCatching { mWakeLock?.takeIf { it.isHeld }?.release() }
+        runCatching { mWifiLock?.takeIf { it.isHeld }?.release() }
+        mLastLockTime = 0L
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -76,11 +118,13 @@ class DownloadService :
             .setContentText(null)
             .setSubText(null)
             .setProgress(0, 0, true)
-        startForeground(ID_DOWNLOADING, mDownloadingBuilder!!.build())
+        startForegroundSpecialUse(this, ID_DOWNLOADING, mDownloadingBuilder!!.build())
+        acquireLocks()
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        releaseLocks()
         mNotifyManager = null
         if (mDownloadManager != null) {
             mDownloadManager!!.setDownloadListener(null)
@@ -88,7 +132,6 @@ class DownloadService :
         }
         mDownloadingBuilder = null
         mDownloadedBuilder = null
-        m509dBuilder = null
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -208,33 +251,11 @@ class DownloadService :
             NotificationDelay(this, mNotifyManager!!, mDownloadedBuilder!!, ID_DOWNLOADED)
     }
 
-    private fun ensure509Builder() {
-        if (m509dBuilder != null) {
-            return
-        }
-        m509dBuilder = NotificationCompat.Builder(applicationContext, mChannelID!!)
-            .setSmallIcon(R.drawable.ic_baseline_warning_24)
-            .setContentText(getString(R.string.stat_509_alert_title))
-            .setContentText(getString(R.string.stat_509_alert_text))
-            .setStyle(
-                NotificationCompat.BigTextStyle().bigText(getString(R.string.stat_509_alert_text)),
-            )
-            .setAutoCancel(true)
-            .setOngoing(false)
-            .setCategory(NotificationCompat.CATEGORY_ERROR)
-        m509Delay = NotificationDelay(this, mNotifyManager!!, m509dBuilder!!, ID_509)
-    }
-
     override fun onGet509() {
         if (mDownloadManager != null) {
             mDownloadManager!!.stopAllDownload()
         }
-        if (mNotifyManager == null) {
-            return
-        }
-        ensure509Builder()
-        m509dBuilder!!.setWhen(System.currentTimeMillis())
-        m509Delay!!.show()
+        EhAlertNotifier.notifyQuotaExceeded()
     }
 
     override fun onStart(info: DownloadInfo) {
@@ -260,6 +281,7 @@ class DownloadService :
             .setProgress(0, 0, true)
             .setContentIntent(piActivity)
         mDownloadingDelay!!.startForeground()
+        acquireLocks()
     }
 
     private fun onUpdate(info: DownloadInfo) {
@@ -288,6 +310,7 @@ class DownloadService :
             .setSubText(if (info.total == -1 || info.finished == -1) null else info.finished.toString() + "/" + info.total)
             .setProgress(info.total, info.finished, false)
         mDownloadingDelay!!.startForeground()
+        acquireLocks()
     }
 
     override fun onDownload(info: DownloadInfo) {
@@ -414,6 +437,7 @@ class DownloadService :
 
     private fun checkStopSelf() {
         if (mDownloadManager == null || mDownloadManager!!.isIdle) {
+            releaseLocks()
             ServiceCompat.stopForeground(this@DownloadService, ServiceCompat.STOP_FOREGROUND_REMOVE)
             stopSelf()
         }
@@ -481,7 +505,7 @@ class DownloadService :
                 val now = SystemClock.currentThreadTimeMillis()
                 if (now - mLastTime > DELAY) {
                     // Wait long enough, do it now
-                    mService.startForeground(mId, mBuilder.build())
+                    startForegroundSpecialUse(mService, mId, mBuilder.build())
                 } else {
                     // Too quick, post delay
                     mOps = OPS_START_FOREGROUND
@@ -507,7 +531,7 @@ class DownloadService :
 
                 OPS_CANCEL -> mNotifyManager.cancel(mId)
 
-                OPS_START_FOREGROUND -> mService.startForeground(mId, mBuilder.build())
+                OPS_START_FOREGROUND -> startForegroundSpecialUse(mService, mId, mBuilder.build())
             }
         }
 
@@ -541,7 +565,17 @@ class DownloadService :
         const val KEY_GID_LIST = "gid_list"
         private const val ID_DOWNLOADING = 1
         private const val ID_DOWNLOADED = 2
-        private const val ID_509 = 3
+        private const val WAKE_LOCK_TIMEOUT = 60 * 60 * 1000L // 1h, refreshed on progress
+        private const val LOCK_REFRESH_INTERVAL = 60 * 1000L
+
+        private fun startForegroundSpecialUse(service: Service, id: Int, notification: Notification) {
+            val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            } else {
+                0
+            }
+            ServiceCompat.startForeground(service, id, notification, fgsType)
+        }
         private val sItemStateArray = LongSparseArray<Boolean>()
         private val sItemTitleArray = LongSparseArray<String>()
         private var sFailedCount = 0

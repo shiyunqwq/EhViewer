@@ -65,6 +65,7 @@ import com.hippo.ehviewer.client.ProfileSync
 import com.hippo.ehviewer.client.data.ListUrlBuilder
 import com.hippo.ehviewer.client.parser.GalleryDetailUrlParser
 import com.hippo.ehviewer.client.parser.GalleryPageUrlParser
+import com.hippo.ehviewer.keepalive.KeepAlive
 import com.hippo.ehviewer.ui.scene.BaseScene
 import com.hippo.ehviewer.ui.scene.CookieSignInScene
 import com.hippo.ehviewer.ui.scene.DownloadsScene
@@ -341,6 +342,7 @@ class MainActivity :
         }
         if (savedInstanceState == null) {
             checkDownloadLocation()
+            checkKeepAlive()
             if (Settings.meteredNetworkWarning) {
                 checkMeteredNetwork()
             }
@@ -428,6 +430,23 @@ class MainActivity :
             .show()
     }
 
+    private fun checkKeepAlive() {
+        if (Settings.keepAliveTip || KeepAlive.isIgnoringBatteryOptimizations(this)) {
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.keep_alive_tip_title)
+            .setMessage(R.string.keep_alive_tip_message)
+            .setPositiveButton(R.string.open_settings) { _: DialogInterface?, _: Int ->
+                KeepAlive.requestIgnoreBatteryOptimizations(this)
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .setNeutralButton(R.string.dont_show_again) { _: DialogInterface?, _: Int ->
+                Settings.putKeepAliveTip(true)
+            }
+            .show()
+    }
+
     private fun checkMeteredNetwork() {
         if (connectivityManager.isActiveNetworkMetered) {
             if (isAtLeastQ && mSnackBar != null) {
@@ -471,6 +490,7 @@ class MainActivity :
 
     override fun onResume() {
         super.onResume()
+        KeepAlive.update(this)
         setNavCheckedItem(mNavCheckedItem)
         processPendingUnrecognizedIntent()
         checkClipboardUrl()
