@@ -33,6 +33,8 @@ import com.hippo.util.runSuspendCatching
 import com.hippo.util.sendTo
 import com.hippo.yorozuya.FileUtils
 import com.hippo.yorozuya.cleanAsDirname
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import okhttp3.Response
 import okhttp3.coroutines.executeAsync
 import okio.HashingSink
@@ -175,9 +177,19 @@ class SpiderDen(private val mGalleryInfo: GalleryInfo) {
     ): Boolean {
         // TODO: Use HttpEngine[https://developer.android.com/reference/android/net/http/HttpEngine] directly here if available
         // Since we don't want unnecessary copy between jvm heap & native heap
-        nonCacheOkHttpClient.newCall(EhRequestBuilder(url, referer).build()).executeAsync().use {
-            if (it.code >= 400) return false
-            return saveFromHttpResponse(index, it, notifyProgress)
+        val call = nonCacheOkHttpClient.newCall(EhRequestBuilder(url, referer).build())
+        val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+            if (cause != null) {
+                call.cancel()
+            }
+        }
+        try {
+            call.executeAsync().use {
+                if (it.code >= 400) return false
+                return saveFromHttpResponse(index, it, notifyProgress)
+            }
+        } finally {
+            cancelHandle?.dispose()
         }
     }
 
