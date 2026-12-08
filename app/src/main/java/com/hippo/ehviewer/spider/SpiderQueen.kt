@@ -61,6 +61,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeout
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.coroutines.executeAsync
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -716,7 +717,13 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
                     } else {
                         mRetryRound++
                     }
-                    val delayMs = minOf(30_000L, 3_000L * (1L shl mRetryRound.coerceAtMost(4)))
+                    val delayMs = when (mRetryRound) {
+                        0 -> 1_000L
+                        1 -> 3_000L
+                        2 -> 6_000L
+                        3 -> 12_000L
+                        else -> 20_000L
+                    }
                     delay(delayMs)
                     if (mDownloadReference <= 0 || !isDownloadMode) return@launch
 
@@ -912,7 +919,9 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
             var originImageUrl: String? = null
             var forceHtml = skipHathKey != null
             runSuspendCatching {
-                repeat(3) { retries ->
+                var retries = 0
+                var badHostSkips = 0
+                while (retries < 3) {
                     var imageUrl: String? = null
                     var localShowKey: String?
 
@@ -956,7 +965,8 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
                             )
                         }.getOrElse {
                             forceHtml = true
-                            return@repeat
+                            retries++
+                            continue
                         }.let {
                             check509(it.imageUrl)
                             imageUrl = it.imageUrl
@@ -970,7 +980,8 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
 
                     if (retries == 0 && skipHath) {
                         forceHtml = true
-                        return@repeat
+                        retries++
+                        continue
                     }
 
                     val targetImageUrl: String?
@@ -978,7 +989,7 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
 
                     if (Settings.getDownloadOriginImage(mSpiderDen.downloadDir != null) && originImageUrl != null) {
                         forceHtml = true
-                        val targetOriginUrl = if ((retries > 0 || useLastSkipHath) && skipHathKey != null) {
+                        val targetOriginUrl = if ((retries > 0 || badHostSkips > 0 || useLastSkipHath) && skipHathKey != null) {
                             originImageUrl + if ("?" in originImageUrl!!) {
                                 "&nl=$skipHathKey"
                             } else {
@@ -996,6 +1007,12 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
                         referer = null
                     }
                     checkNotNull(targetImageUrl)
+                    if (isBadHathHost(targetImageUrl) && skipHathKey != null && badHostSkips < MAX_BAD_HATH_SKIPS) {
+                        badHostSkips++
+                        forceHtml = true
+                        Log.d(WORKER_DEBUG_TAG, "Skip blacklisted H@H host for image $index (skip #$badHostSkips)")
+                        continue
+                    }
                     synchronized(mImageUrls) {
                         mImageUrls[index.toLong()] = targetImageUrl
                     }
@@ -1069,12 +1086,16 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
                         }
 
                         Log.d(WORKER_DEBUG_TAG, "Download image $index succeed")
+                        clearBadHathHost(targetImageUrl)
                         mLastSkipHathKeys.remove(index)
                         updatePageState(index, STATE_FINISHED)
                         return
                     }.onFailure {
                         mSpiderDen.remove(index)
                         Log.d(WORKER_DEBUG_TAG, "Download image $index attempt #$retries failed")
+                        if (it is TimeoutCancellationException || it !is CancellationException) {
+                            markBadHathHost(targetImageUrl)
+                        }
                         errorMessage = when (it) {
                             is TimeoutCancellationException -> ERROR_TIMEOUT
                             is CancellationException -> throw it
@@ -1082,6 +1103,7 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
                             else -> ExceptionUtils.getReadableString(it)
                         }
                     }
+                    retries++
                 }
             }.onFailure {
                 if (it is CancellationException) {
@@ -1181,7 +1203,41 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
         private const val FORCE_RETRY = "Force retry"
         private const val PREEMPTED_BY_FOREGROUND = "Preempted by foreground request"
         private const val ZERO_BYTE_STALL_SECONDS = 8
+        private const val BAD_HATH_HOST_TTL_MS = 10 * 60 * 1000L
+        private const val MAX_BAD_HATH_SKIPS = 2
         private const val WORKER_DEBUG_TAG = "SpiderQueenWorker"
+        private val sBadHathHosts = ConcurrentHashMap<String, Long>()
+
+        private fun extractHathHost(url: String?): String? {
+            val host = url?.toHttpUrlOrNull()?.host ?: return null
+            if (host.endsWith("e-hentai.org", ignoreCase = true) ||
+                host.endsWith("exhentai.org", ignoreCase = true) ||
+                host.endsWith("ehgt.org", ignoreCase = true)
+            ) {
+                return null
+            }
+            return host
+        }
+
+        private fun isBadHathHost(url: String?): Boolean {
+            val host = extractHathHost(url) ?: return false
+            val expireAt = sBadHathHosts[host] ?: return false
+            if (System.currentTimeMillis() >= expireAt) {
+                sBadHathHosts.remove(host, expireAt)
+                return false
+            }
+            return true
+        }
+
+        private fun markBadHathHost(url: String?) {
+            val host = extractHathHost(url) ?: return
+            sBadHathHosts[host] = System.currentTimeMillis() + BAD_HATH_HOST_TTL_MS
+        }
+
+        private fun clearBadHathHost(url: String?) {
+            val host = extractHathHost(url) ?: return
+            sBadHathHosts.remove(host)
+        }
 
         fun reset(gid: Long) {
             sQueenMap[gid]?.resetStates()
