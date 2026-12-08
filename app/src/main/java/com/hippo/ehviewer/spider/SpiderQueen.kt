@@ -690,7 +690,7 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
         private var mRetryJob: Job? = null
         private var mRetryRound = 0
         private var mLastRetryFinished = -1
-        private val mLastSkipHathKeys = ConcurrentHashMap<Int, String>()
+        private val mSkipHathChains = ConcurrentHashMap<Int, MutableList<String>>()
 
         fun isInDownloadMode(): Boolean = isDownloadMode
 
@@ -703,65 +703,78 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
                 mRetryRound = 0
                 mLastRetryFinished = -1
             }
-            mLastSkipHathKeys.clear()
+            mSkipHathChains.clear()
         }
 
         fun scheduleRetryFailedPages() {
             synchronized(mRetryLock) {
                 if (mRetryJob?.isActive == true) return
                 mRetryJob = launch {
-                    val currentFinished = mFinishedPages.get()
-                    if (currentFinished > mLastRetryFinished) {
-                        mRetryRound = 0
-                        mLastRetryFinished = currentFinished
-                    } else {
-                        mRetryRound++
-                    }
-                    val delayMs = when (mRetryRound) {
-                        0 -> 1_000L
-                        1 -> 3_000L
-                        2 -> 6_000L
-                        3 -> 12_000L
-                        else -> 20_000L
-                    }
-                    delay(delayMs)
-                    if (mDownloadReference <= 0 || !isDownloadMode) return@launch
+                    try {
+                        val currentFinished = mFinishedPages.get()
+                        if (currentFinished > mLastRetryFinished) {
+                            mRetryRound = 0
+                            mLastRetryFinished = currentFinished
+                        } else {
+                            mRetryRound++
+                        }
+                        val delayMs = when (mRetryRound) {
+                            0 -> 1_000L
+                            1 -> 3_000L
+                            2 -> 6_000L
+                            3 -> 12_000L
+                            else -> 20_000L
+                        }
+                        delay(delayMs)
+                        if (mDownloadReference <= 0 || !isDownloadMode) return@launch
 
-                    showKeyLock.withLock {
-                        showKey = null
-                    }
+                        showKeyLock.withLock {
+                            showKey = null
+                        }
 
-                    val failedIndices = ArrayList<Int>()
-                    synchronized(mPageStateLock) {
-                        for (i in 0 until size) {
-                            if (mPageStateArray[i] == STATE_FAILED) {
-                                mPageStateArray[i] = STATE_NONE
-                                failedIndices.add(i)
+                        val failedIndices = ArrayList<Int>()
+                        synchronized(mPageStateLock) {
+                            for (i in 0 until size) {
+                                if (mPageStateArray[i] == STATE_FAILED) {
+                                    mPageStateArray[i] = STATE_NONE
+                                    failedIndices.add(i)
+                                }
+                            }
+                            if (failedIndices.isNotEmpty()) {
+                                mDownloadedPages.addAndGet(-failedIndices.size)
                             }
                         }
-                        if (failedIndices.isNotEmpty()) {
-                            mDownloadedPages.addAndGet(-failedIndices.size)
-                        }
-                    }
 
-                    if (failedIndices.isEmpty()) {
-                        if (mFinishedPages.get() == size && mDownloadedPages.get() == size) {
-                            notifyAllPageDownloaded()
-                        }
-                        return@launch
-                    }
-
-                    val prevJobs = synchronized(mFetcherJobMap) {
-                        failedIndices.mapNotNull { mFetcherJobMap[it] }
-                    }
-                    prevJobs.forEach { it.join() }
-                    if (mDownloadReference <= 0 || !isDownloadMode) return@launch
-
-                    synchronized(mFetcherJobMap) {
-                        for (index in failedIndices) {
-                            if (mFetcherJobMap[index]?.isActive != true) {
-                                doLaunchDownloadJob(index, force = false, useLastSkipHath = true)
+                        if (failedIndices.isEmpty()) {
+                            if (mFinishedPages.get() == size && mDownloadedPages.get() == size) {
+                                notifyAllPageDownloaded()
                             }
+                            return@launch
+                        }
+
+                        val prevJobs = synchronized(mFetcherJobMap) {
+                            failedIndices.mapNotNull { mFetcherJobMap[it] }
+                        }
+                        prevJobs.forEach { it.join() }
+                        if (mDownloadReference <= 0 || !isDownloadMode) return@launch
+
+                        synchronized(mFetcherJobMap) {
+                            for (index in failedIndices) {
+                                if (mFetcherJobMap[index]?.isActive != true) {
+                                    doLaunchDownloadJob(index, force = false, useLastSkipHath = true)
+                                }
+                            }
+                        }
+                    } finally {
+                        val shouldReschedule = synchronized(mRetryLock) {
+                            mRetryJob = null
+                            mDownloadReference > 0 &&
+                                isDownloadMode &&
+                                mDownloadedPages.get() == size &&
+                                mFinishedPages.get() < size
+                        }
+                        if (shouldReschedule) {
+                            scheduleRetryFailedPages()
                         }
                     }
                 }
@@ -815,7 +828,7 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
                 mRetryRound = 0
                 mLastRetryFinished = -1
             }
-            mLastSkipHathKeys.clear()
+            mSkipHathChains.clear()
             synchronized(mFetcherJobMap) {
                 mFetcherJobMap.forEach { (_, job) ->
                     job.cancel()
@@ -893,7 +906,7 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
             val pToken: String
             pTokenLock.withLock {
                 if (!force && index in mSpiderDen) {
-                    mLastSkipHathKeys.remove(index)
+                    mSkipHathChains.remove(index)
                     return updatePageState(index, STATE_FINISHED)
                 }
                 pToken = getPToken(index) ?: return updatePageState(index, STATE_FAILED, PTOKEN_FAILED_MESSAGE)
@@ -902,7 +915,7 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
                 mOldDownloadDir?.let { oldDir ->
                     (mOldHashMap?.get(pToken) ?: mOldHashMap?.get(pToken.take(10)))?.let { oldIndex ->
                         if (mSpiderDen.copyFromUniFileToDownloadDir(oldDir, oldIndex, index)) {
-                            mLastSkipHathKeys.remove(index)
+                            mSkipHathChains.remove(index)
                             return updatePageState(index, STATE_FINISHED)
                         }
                     }
@@ -915,9 +928,32 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
             updatePageState(index, STATE_DOWNLOADING)
 
             var errorMessage: String? = null
-            var skipHathKey: String? = if (useLastSkipHath) mLastSkipHathKeys[index] else null
+            val nlChain = ArrayList<String>().apply {
+                if (useLastSkipHath) {
+                    mSkipHathChains[index]?.let { saved ->
+                        synchronized(saved) { addAll(saved) }
+                    }
+                }
+            }
+            var currentSkipHathKey: String? = null
             var originImageUrl: String? = null
-            var forceHtml = skipHathKey != null
+            var forceHtml = nlChain.isNotEmpty()
+
+            fun recordFailedSkipHathKey(key: String?) {
+                if (key.isNullOrEmpty()) return
+                if (key !in nlChain) {
+                    if (nlChain.size >= MAX_NL_CHAIN_SIZE) {
+                        nlChain.removeAt(0)
+                    }
+                    nlChain.add(key)
+                }
+                val saved = mSkipHathChains.computeIfAbsent(index) { mutableListOf() }
+                synchronized(saved) {
+                    saved.clear()
+                    saved.addAll(nlChain)
+                }
+            }
+
             runSuspendCatching {
                 var retries = 0
                 var badHostSkips = 0
@@ -928,25 +964,15 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
                     showKeyLock.withLock {
                         localShowKey = showKey
                         if (localShowKey == null || forceHtml) {
-                            var pageUrl = EhUrl.getPageUrl(mSpiderInfo.gid, index, pToken)
-                            // Skipping H@H costs 50 points, only use it as last resort
-                            if (skipHathKey != null) {
-                                pageUrl += if ("?" in pageUrl) {
-                                    "&nl=$skipHathKey"
-                                } else {
-                                    "?nl=$skipHathKey"
-                                }
-                            }
+                            val pageUrl = appendNlChain(
+                                EhUrl.getPageUrl(mSpiderInfo.gid, index, pToken),
+                                nlChain,
+                            )
                             EhEngine.getGalleryPage(pageUrl, mSpiderInfo.gid, mSpiderInfo.token)
                                 .let { result ->
                                     check509(result.imageUrl)
                                     imageUrl = result.imageUrl
-                                    skipHathKey = result.skipHathKey
-                                    if (result.skipHathKey != null) {
-                                        mLastSkipHathKeys[index] = result.skipHathKey
-                                    } else {
-                                        mLastSkipHathKeys.remove(index)
-                                    }
+                                    currentSkipHathKey = result.skipHathKey
                                     originImageUrl = result.originImageUrl
                                     localShowKey = result.showKey
                                     showKey = result.showKey
@@ -970,15 +996,13 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
                         }.let {
                             check509(it.imageUrl)
                             imageUrl = it.imageUrl
-                            skipHathKey = it.skipHathKey
-                            if (it.skipHathKey != null) {
-                                mLastSkipHathKeys[index] = it.skipHathKey
-                            }
+                            currentSkipHathKey = it.skipHathKey
                             originImageUrl = it.originImageUrl
                         }
                     }
 
                     if (retries == 0 && skipHath) {
+                        recordFailedSkipHathKey(currentSkipHathKey)
                         forceHtml = true
                         retries++
                         continue
@@ -989,12 +1013,8 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
 
                     if (Settings.getDownloadOriginImage(mSpiderDen.downloadDir != null) && originImageUrl != null) {
                         forceHtml = true
-                        val targetOriginUrl = if ((retries > 0 || badHostSkips > 0 || useLastSkipHath) && skipHathKey != null) {
-                            originImageUrl + if ("?" in originImageUrl!!) {
-                                "&nl=$skipHathKey"
-                            } else {
-                                "?nl=$skipHathKey"
-                            }
+                        val targetOriginUrl = if ((retries > 0 || badHostSkips > 0 || useLastSkipHath) && nlChain.isNotEmpty()) {
+                            appendNlChain(originImageUrl!!, nlChain)
                         } else {
                             originImageUrl!!
                         }
@@ -1007,7 +1027,8 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
                         referer = null
                     }
                     checkNotNull(targetImageUrl)
-                    if (isBadHathHost(targetImageUrl) && skipHathKey != null && badHostSkips < MAX_BAD_HATH_SKIPS) {
+                    if (isBadHathHost(targetImageUrl) && !currentSkipHathKey.isNullOrEmpty() && badHostSkips < MAX_BAD_HATH_SKIPS) {
+                        recordFailedSkipHathKey(currentSkipHathKey)
                         badHostSkips++
                         forceHtml = true
                         Log.d(WORKER_DEBUG_TAG, "Skip blacklisted H@H host for image $index (skip #$badHostSkips)")
@@ -1039,27 +1060,25 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
                                         val windowSeconds = (interval + 1_000_000_000).coerceAtMost(2_000_000_000) / 1_000_000_000.0
                                         val speed = (windowBytes / windowSeconds).toLong()
                                         val minSpeed = Settings.timeoutSpeed.toLong() * 1024
-                                        if (minSpeed > 0) {
-                                            if (currentReceived == 0L) {
-                                                zeroByteCounter++
-                                                lowSpeedCounter = 0
-                                                if (zeroByteCounter >= ZERO_BYTE_STALL_SECONDS) {
-                                                    val msg = "No data received for ${zeroByteCounter + 2}s"
-                                                    Log.d(WORKER_DEBUG_TAG, "Download image $index: $msg")
-                                                    throw LowSpeedException(targetImageUrl, 0)
-                                                }
-                                            } else if (speed < minSpeed) {
-                                                zeroByteCounter = 0
-                                                lowSpeedCounter++
-                                                if (lowSpeedCounter >= 3) {
-                                                    val msg = "Speed: ${speed / 1024} KB/s < ${minSpeed / 1024} KB/s"
-                                                    Log.d(WORKER_DEBUG_TAG, "Download image $index: $msg")
-                                                    throw LowSpeedException(targetImageUrl, speed)
-                                                }
-                                            } else {
-                                                zeroByteCounter = 0
-                                                lowSpeedCounter = 0
+                                        if (currentReceived == 0L) {
+                                            zeroByteCounter++
+                                            lowSpeedCounter = 0
+                                            if (zeroByteCounter >= ZERO_BYTE_STALL_SECONDS) {
+                                                val msg = "No data received for ${zeroByteCounter + 2}s"
+                                                Log.d(WORKER_DEBUG_TAG, "Download image $index: $msg")
+                                                throw LowSpeedException(targetImageUrl, 0)
                                             }
+                                        } else if (minSpeed > 0 && speed < minSpeed) {
+                                            zeroByteCounter = 0
+                                            lowSpeedCounter++
+                                            if (lowSpeedCounter >= 3) {
+                                                val msg = "Speed: ${speed / 1024} KB/s < ${minSpeed / 1024} KB/s"
+                                                Log.d(WORKER_DEBUG_TAG, "Download image $index: $msg")
+                                                throw LowSpeedException(targetImageUrl, speed)
+                                            }
+                                        } else {
+                                            zeroByteCounter = 0
+                                            lowSpeedCounter = 0
                                         }
                                         prevBytesDelta = currentBytesDelta
                                         lastReceived = currentReceived
@@ -1087,7 +1106,7 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
 
                         Log.d(WORKER_DEBUG_TAG, "Download image $index succeed")
                         clearBadHathHost(targetImageUrl)
-                        mLastSkipHathKeys.remove(index)
+                        mSkipHathChains.remove(index)
                         updatePageState(index, STATE_FINISHED)
                         return
                     }.onFailure {
@@ -1095,6 +1114,7 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
                         Log.d(WORKER_DEBUG_TAG, "Download image $index attempt #$retries failed")
                         if (it is TimeoutCancellationException || it !is CancellationException) {
                             markBadHathHost(targetImageUrl)
+                            recordFailedSkipHathKey(currentSkipHathKey)
                         }
                         errorMessage = when (it) {
                             is TimeoutCancellationException -> ERROR_TIMEOUT
@@ -1205,6 +1225,16 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
         private const val ZERO_BYTE_STALL_SECONDS = 8
         private const val BAD_HATH_HOST_TTL_MS = 10 * 60 * 1000L
         private const val MAX_BAD_HATH_SKIPS = 2
+        private const val MAX_NL_CHAIN_SIZE = 6
+
+        private fun appendNlChain(baseUrl: String, nlKeys: List<String>): String {
+            if (nlKeys.isEmpty()) return baseUrl
+            var url = baseUrl
+            for (key in nlKeys) {
+                url += if ("?" in url) "&nl=$key" else "?nl=$key"
+            }
+            return url
+        }
         private const val WORKER_DEBUG_TAG = "SpiderQueenWorker"
         private val sBadHathHosts = ConcurrentHashMap<String, Long>()
 
