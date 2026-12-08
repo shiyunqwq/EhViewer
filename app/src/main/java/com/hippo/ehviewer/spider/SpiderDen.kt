@@ -212,7 +212,8 @@ class SpiderDen(private val mGalleryInfo: GalleryInfo) {
         }
 
         findDownloadFileForIndex(index, extension)?.runSuspendCatching {
-            return doSave(this) == length
+            val received = doSave(this)
+            return if (length >= 0) received == length else received > 0
         }?.onFailure {
             it.printStackTrace()
             return false
