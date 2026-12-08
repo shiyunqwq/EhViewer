@@ -62,6 +62,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeout
 import okhttp3.coroutines.executeAsync
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.time.Duration.Companion.milliseconds
@@ -688,6 +689,7 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
         private var mRetryJob: Job? = null
         private var mRetryRound = 0
         private var mLastRetryFinished = -1
+        private val mLastSkipHathKeys = ConcurrentHashMap<Int, String>()
 
         fun isInDownloadMode(): Boolean = isDownloadMode
 
@@ -700,6 +702,7 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
                 mRetryRound = 0
                 mLastRetryFinished = -1
             }
+            mLastSkipHathKeys.clear()
         }
 
         fun scheduleRetryFailedPages() {
@@ -750,7 +753,7 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
                     synchronized(mFetcherJobMap) {
                         for (index in failedIndices) {
                             if (mFetcherJobMap[index]?.isActive != true) {
-                                doLaunchDownloadJob(index, false)
+                                doLaunchDownloadJob(index, force = false, useLastSkipHath = true)
                             }
                         }
                     }
@@ -805,6 +808,7 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
                 mRetryRound = 0
                 mLastRetryFinished = -1
             }
+            mLastSkipHathKeys.clear()
             synchronized(mFetcherJobMap) {
                 mFetcherJobMap.forEach { (_, job) ->
                     job.cancel()
@@ -813,7 +817,12 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
             }
         }
 
-        private fun doLaunchDownloadJob(index: Int, force: Boolean, preload: Boolean = false) {
+        private fun doLaunchDownloadJob(
+            index: Int,
+            force: Boolean,
+            preload: Boolean = false,
+            useLastSkipHath: Boolean = false,
+        ) {
             val state = mPageStateArray[index]
             if (!force && state == STATE_FINISHED) return
             val currentJob = mFetcherJobMap[index]
@@ -836,7 +845,7 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
                             mSemaphore.acquire()
                         }
                         try {
-                            doInJob(index, force, skipHath)
+                            doInJob(index, force, skipHath, useLastSkipHath)
                         } finally {
                             mSemaphore.release()
                         }
@@ -867,11 +876,17 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
             decoder.launch(index)
         }
 
-        private suspend fun doInJob(index: Int, force: Boolean, skipHath: Boolean) {
+        private suspend fun doInJob(
+            index: Int,
+            force: Boolean,
+            skipHath: Boolean,
+            useLastSkipHath: Boolean = false,
+        ) {
             val previousPToken: String?
             val pToken: String
             pTokenLock.withLock {
                 if (!force && index in mSpiderDen) {
+                    mLastSkipHathKeys.remove(index)
                     return updatePageState(index, STATE_FINISHED)
                 }
                 pToken = getPToken(index) ?: return updatePageState(index, STATE_FAILED, PTOKEN_FAILED_MESSAGE)
@@ -880,6 +895,7 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
                 mOldDownloadDir?.let { oldDir ->
                     (mOldHashMap?.get(pToken) ?: mOldHashMap?.get(pToken.take(10)))?.let { oldIndex ->
                         if (mSpiderDen.copyFromUniFileToDownloadDir(oldDir, oldIndex, index)) {
+                            mLastSkipHathKeys.remove(index)
                             return updatePageState(index, STATE_FINISHED)
                         }
                     }
@@ -892,9 +908,9 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
             updatePageState(index, STATE_DOWNLOADING)
 
             var errorMessage: String? = null
-            var skipHathKey: String? = null
+            var skipHathKey: String? = if (useLastSkipHath) mLastSkipHathKeys[index] else null
             var originImageUrl: String? = null
-            var forceHtml = false
+            var forceHtml = skipHathKey != null
             runSuspendCatching {
                 repeat(3) { retries ->
                     var imageUrl: String? = null
@@ -917,6 +933,11 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
                                     check509(result.imageUrl)
                                     imageUrl = result.imageUrl
                                     skipHathKey = result.skipHathKey
+                                    if (result.skipHathKey != null) {
+                                        mLastSkipHathKeys[index] = result.skipHathKey
+                                    } else {
+                                        mLastSkipHathKeys.remove(index)
+                                    }
                                     originImageUrl = result.originImageUrl
                                     localShowKey = result.showKey
                                     showKey = result.showKey
@@ -940,6 +961,9 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
                             check509(it.imageUrl)
                             imageUrl = it.imageUrl
                             skipHathKey = it.skipHathKey
+                            if (it.skipHathKey != null) {
+                                mLastSkipHathKeys[index] = it.skipHathKey
+                            }
                             originImageUrl = it.originImageUrl
                         }
                     }
@@ -953,18 +977,20 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
                     val referer: String?
 
                     if (Settings.getDownloadOriginImage(mSpiderDen.downloadDir != null) && originImageUrl != null) {
-                        if (retries == 1 && skipHathKey != null) {
-                            originImageUrl += if ("?" in originImageUrl!!) {
+                        forceHtml = true
+                        val targetOriginUrl = if ((retries > 0 || useLastSkipHath) && skipHathKey != null) {
+                            originImageUrl + if ("?" in originImageUrl!!) {
                                 "&nl=$skipHathKey"
                             } else {
                                 "?nl=$skipHathKey"
                             }
+                        } else {
+                            originImageUrl!!
                         }
                         val pageUrl = EhUrl.getPageUrl(mSpiderInfo.gid, index, pToken)
-                        targetImageUrl = EhEngine.getOriginalImageUrl(originImageUrl!!, pageUrl)
+                        targetImageUrl = EhEngine.getOriginalImageUrl(targetOriginUrl, pageUrl)
                         referer = EhUrl.referer
                     } else {
-                        // Original image url won't change, so only set forceHtml in this case
                         forceHtml = true
                         targetImageUrl = imageUrl
                         referer = null
@@ -983,6 +1009,7 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
                                 var lastCheck = System.nanoTime()
                                 var prevBytesDelta = 0L
                                 var lowSpeedCounter = 0
+                                var zeroByteCounter = 0
                                 delay(2000) // Initial grace period
                                 while (isActive) {
                                     delay(1000)
@@ -995,15 +1022,27 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
                                         val windowSeconds = (interval + 1_000_000_000).coerceAtMost(2_000_000_000) / 1_000_000_000.0
                                         val speed = (windowBytes / windowSeconds).toLong()
                                         val minSpeed = Settings.timeoutSpeed.toLong() * 1024
-                                        if (minSpeed > 0 && speed < minSpeed && currentReceived > 0) {
-                                            lowSpeedCounter++
-                                            if (lowSpeedCounter >= 3) {
-                                                val msg = "Speed: ${speed / 1024} KB/s < ${minSpeed / 1024} KB/s"
-                                                Log.d(WORKER_DEBUG_TAG, "Download image $index: $msg")
-                                                throw LowSpeedException(targetImageUrl, speed)
+                                        if (minSpeed > 0) {
+                                            if (currentReceived == 0L) {
+                                                zeroByteCounter++
+                                                lowSpeedCounter = 0
+                                                if (zeroByteCounter >= ZERO_BYTE_STALL_SECONDS) {
+                                                    val msg = "No data received for ${zeroByteCounter + 2}s"
+                                                    Log.d(WORKER_DEBUG_TAG, "Download image $index: $msg")
+                                                    throw LowSpeedException(targetImageUrl, 0)
+                                                }
+                                            } else if (speed < minSpeed) {
+                                                zeroByteCounter = 0
+                                                lowSpeedCounter++
+                                                if (lowSpeedCounter >= 3) {
+                                                    val msg = "Speed: ${speed / 1024} KB/s < ${minSpeed / 1024} KB/s"
+                                                    Log.d(WORKER_DEBUG_TAG, "Download image $index: $msg")
+                                                    throw LowSpeedException(targetImageUrl, speed)
+                                                }
+                                            } else {
+                                                zeroByteCounter = 0
+                                                lowSpeedCounter = 0
                                             }
-                                        } else {
-                                            lowSpeedCounter = 0
                                         }
                                         prevBytesDelta = currentBytesDelta
                                         lastReceived = currentReceived
@@ -1030,6 +1069,7 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
                         }
 
                         Log.d(WORKER_DEBUG_TAG, "Download image $index succeed")
+                        mLastSkipHathKeys.remove(index)
                         updatePageState(index, STATE_FINISHED)
                         return
                     }.onFailure {
@@ -1140,6 +1180,7 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
         private const val MAX_BAN_RETRIES = 60
         private const val FORCE_RETRY = "Force retry"
         private const val PREEMPTED_BY_FOREGROUND = "Preempted by foreground request"
+        private const val ZERO_BYTE_STALL_SECONDS = 8
         private const val WORKER_DEBUG_TAG = "SpiderQueenWorker"
 
         fun reset(gid: Long) {
