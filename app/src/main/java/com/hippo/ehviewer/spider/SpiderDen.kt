@@ -28,7 +28,6 @@ import com.hippo.ehviewer.gallery.GalleryProvider2.Companion.SUPPORT_IMAGE_EXTEN
 import com.hippo.image.UniFileSource
 import com.hippo.unifile.UniFile
 import com.hippo.unifile.openOutputStream
-import com.hippo.unifile.sha1
 import com.hippo.util.runInterruptibleOkio
 import com.hippo.util.runSuspendCatching
 import com.hippo.util.sendTo
@@ -36,6 +35,7 @@ import com.hippo.yorozuya.FileUtils
 import com.hippo.yorozuya.cleanAsDirname
 import okhttp3.Response
 import okhttp3.coroutines.executeAsync
+import okio.HashingSink
 import okio.buffer
 import okio.sink
 import java.io.IOException
@@ -189,7 +189,10 @@ class SpiderDen(private val mGalleryInfo: GalleryInfo) {
         suspend fun doSave(outFile: UniFile): Long {
             var ret = 0L
             runInterruptibleOkio {
-                outFile.openOutputStream().sink().buffer().use { sink ->
+                val expectedHash = fileHashRegex.find(url)?.groupValues?.get(1)
+                val rawSink = outFile.openOutputStream().sink()
+                val hashingSink = if (expectedHash != null) HashingSink.sha1(rawSink) else null
+                (hashingSink ?: rawSink).buffer().use { sink ->
                     response.body.source().use { source ->
                         while (true) {
                             val bytesRead = source.read(sink.buffer, 65536)
@@ -200,10 +203,9 @@ class SpiderDen(private val mGalleryInfo: GalleryInfo) {
                         }
                     }
                 }
-                fileHashRegex.find(url)?.let {
-                    val expected = it.groupValues[1]
-                    val actual = outFile.sha1()
-                    check(expected == actual) { "File hash mismatch: expected $expected, but got $actual\nURL: $url" }
+                if (expectedHash != null && hashingSink != null) {
+                    val actual = hashingSink.hash.hex()
+                    check(expectedHash == actual) { "File hash mismatch: expected $expectedHash, but got $actual\nURL: $url" }
                 }
             }
             return ret
