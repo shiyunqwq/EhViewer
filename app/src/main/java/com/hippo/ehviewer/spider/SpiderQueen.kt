@@ -870,7 +870,7 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
                             mSemaphore.release()
                         }
                     }.onFailure {
-                        if (it is CancellationException) {
+                        if (it is CancellationException && it !is TimeoutCancellationException) {
                             if (mReadReference > 0 && it.message != PREEMPTED_BY_FOREGROUND) {
                                 Log.d(WORKER_DEBUG_TAG, "Download image $index cancelled")
                                 if (it.message != FORCE_RETRY) {
@@ -891,7 +891,11 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
 
         fun launch(index: Int, force: Boolean = false) {
             check(index in 0 until size)
-            if (!isDownloadMode) synchronized(mFetcherJobMap) { doLaunchDownloadJob(index, force) }
+            if (!isDownloadMode || force) {
+                synchronized(mFetcherJobMap) {
+                    doLaunchDownloadJob(index, force, useLastSkipHath = force)
+                }
+            }
             if (force) decoder.cancel(index)
             decoder.launch(index)
         }
@@ -909,8 +913,16 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
                     mSkipHathChains.remove(index)
                     return updatePageState(index, STATE_FINISHED)
                 }
-                pToken = getPToken(index) ?: return updatePageState(index, STATE_FAILED, PTOKEN_FAILED_MESSAGE)
-                previousPToken = getPToken(index - 1)
+                pToken = try {
+                    withTimeout(PAGE_FETCH_TIMEOUT) { getPToken(index) }
+                } catch (_: TimeoutCancellationException) {
+                    null
+                } ?: return updatePageState(index, STATE_FAILED, PTOKEN_FAILED_MESSAGE)
+                previousPToken = try {
+                    withTimeout(PAGE_FETCH_TIMEOUT) { getPToken(index - 1) }
+                } catch (_: TimeoutCancellationException) {
+                    null
+                }
 
                 mOldDownloadDir?.let { oldDir ->
                     (mOldHashMap?.get(pToken) ?: mOldHashMap?.get(pToken.take(10)))?.let { oldIndex ->
@@ -968,8 +980,9 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
                                 EhUrl.getPageUrl(mSpiderInfo.gid, index, pToken),
                                 nlChain,
                             )
-                            EhEngine.getGalleryPage(pageUrl, mSpiderInfo.gid, mSpiderInfo.token)
-                                .let { result ->
+                            withTimeout(PAGE_FETCH_TIMEOUT) {
+                                EhEngine.getGalleryPage(pageUrl, mSpiderInfo.gid, mSpiderInfo.token)
+                            }.let { result ->
                                     check509(result.imageUrl)
                                     imageUrl = result.imageUrl
                                     currentSkipHathKey = result.skipHathKey
@@ -982,13 +995,15 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
 
                     if (imageUrl == null) {
                         runSuspendCatching {
-                            EhEngine.getGalleryPageApi(
-                                mSpiderInfo.gid,
-                                index,
-                                pToken,
-                                localShowKey,
-                                previousPToken,
-                            )
+                            withTimeout(PAGE_FETCH_TIMEOUT) {
+                                EhEngine.getGalleryPageApi(
+                                    mSpiderInfo.gid,
+                                    index,
+                                    pToken,
+                                    localShowKey,
+                                    previousPToken,
+                                )
+                            }
                         }.getOrElse {
                             forceHtml = true
                             retries++
@@ -1019,7 +1034,9 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
                             originImageUrl!!
                         }
                         val pageUrl = EhUrl.getPageUrl(mSpiderInfo.gid, index, pToken)
-                        targetImageUrl = EhEngine.getOriginalImageUrl(targetOriginUrl, pageUrl)
+                        targetImageUrl = withTimeout(PAGE_FETCH_TIMEOUT) {
+                            EhEngine.getOriginalImageUrl(targetOriginUrl, pageUrl)
+                        }
                         referer = EhUrl.referer
                     } else {
                         forceHtml = true
@@ -1126,7 +1143,7 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
                     retries++
                 }
             }.onFailure {
-                if (it is CancellationException) {
+                if (it is CancellationException && it !is TimeoutCancellationException) {
                     if (mReadReference > 0 && it.message != PREEMPTED_BY_FOREGROUND) {
                         Log.d(WORKER_DEBUG_TAG, "Download image $index cancelled")
                         if (it.message != FORCE_RETRY) {
@@ -1135,7 +1152,11 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
                     }
                     throw it
                 }
-                errorMessage = ExceptionUtils.getReadableString(it)
+                errorMessage = if (it is TimeoutCancellationException) {
+                    ERROR_TIMEOUT
+                } else {
+                    ExceptionUtils.getReadableString(it)
+                }
                 if (errorMessage == "Invalid page.") {
                     mSpiderInfo.pTokenMap.remove(index)
                 }
@@ -1223,6 +1244,7 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
         private const val FORCE_RETRY = "Force retry"
         private const val PREEMPTED_BY_FOREGROUND = "Preempted by foreground request"
         private const val ZERO_BYTE_STALL_SECONDS = 8
+        private val PAGE_FETCH_TIMEOUT = 15.seconds
         private const val BAD_HATH_HOST_TTL_MS = 10 * 60 * 1000L
         private const val MAX_BAD_HATH_SKIPS = 2
         private const val MAX_NL_CHAIN_SIZE = 6
