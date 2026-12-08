@@ -60,6 +60,8 @@ import com.hippo.yorozuya.IntIdGenerator
 import eu.kanade.tachiyomi.network.interceptor.CloudflareInterceptor
 import kotlinx.coroutines.DelicateCoroutinesApi
 import okhttp3.Cache
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okhttp3.tls.HandshakeCertificates
 import okio.FileSystem
@@ -70,6 +72,7 @@ import java.net.Proxy
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.security.KeyStore
+import java.util.concurrent.TimeUnit
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 import javax.net.ssl.TrustManagerFactory
@@ -270,6 +273,14 @@ class EhApplication :
                 .addTrustedCertificate(cert)
                 .build()
             OkHttpClient.Builder().apply {
+                dispatcher(
+                    Dispatcher().apply {
+                        maxRequests = 64
+                        maxRequestsPerHost = 12
+                    },
+                )
+                connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
+                connectTimeout(8, TimeUnit.SECONDS)
                 cookieJar(EhCookieStore)
                 dns(EhDns)
                 proxySelector(ehProxySelector)
