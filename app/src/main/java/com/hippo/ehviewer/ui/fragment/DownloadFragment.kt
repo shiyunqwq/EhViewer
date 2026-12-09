@@ -31,6 +31,8 @@ import com.hippo.ehviewer.ui.keepNoMediaFileStatus
 import com.hippo.ehviewer.ui.scene.BaseScene
 import com.hippo.unifile.UniFile
 import com.hippo.util.ExceptionUtils
+import com.hippo.ehviewer.spider.HathRegionSwitcher
+import com.hippo.util.launchIO
 import com.hippo.util.launchNonCancellable
 
 class DownloadFragment : BasePreferenceFragment() {
@@ -85,6 +87,18 @@ class DownloadFragment : BasePreferenceFragment() {
         }
         downloadOriginImage!!.setSummaryProvider {
             getString(R.string.settings_download_download_origin_image_summary, (it as ListPreference).entry)
+        }
+        val primaryHath = findPreference<ListPreference>(Settings.KEY_PRIMARY_HATH_REGION)
+        primaryHath?.setSummaryProvider { (it as ListPreference).entry }
+        primaryHath?.setOnPreferenceChangeListener { _, newValue ->
+            val region = newValue as? String
+            if (!region.isNullOrBlank()) {
+                launchIO { HathRegionSwitcher.switchRegion(region) }
+            }
+            true
+        }
+        findPreference<ListPreference>(Settings.KEY_SECONDARY_HATH_REGION)?.setSummaryProvider {
+            (it as ListPreference).entry
         }
         onUpdateDownloadLocation()
     }

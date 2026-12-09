@@ -586,6 +586,17 @@
     <string name="settings_download_download_timeout">Download timeout (in seconds)</string>
     <string name="settings_download_timeout_speed">Minimum download speed (KB/s)</string>
     <string name="settings_download_timeout_speed_summary">Speed-based timeout, 0 to disable</string>
+    <string name="settings_download_primary_hath_region">Primary H@H region</string>
+    <string name="settings_download_secondary_hath_region">Secondary H@H region (auto-switch on retry)</string>
+    <string name="settings_download_hath_region_keep">Keep current</string>
+    <string name="settings_download_hath_region_disabled">Disabled</string>
+    <string name="settings_download_hath_region_auto">Auto / No preference</string>
+    <string name="settings_download_hath_region_eu">Europe</string>
+    <string name="settings_download_hath_region_asia">Asia</string>
+    <string name="settings_download_hath_region_na">North America</string>
+    <string name="settings_download_hath_region_sa">South America</string>
+    <string name="settings_download_hath_region_oc">Oceania</string>
+    <string name="settings_download_hath_region_af">Africa</string>
     <string name="settings_download_preload_image">Preload image</string>
     <string name="settings_download_preload_image_summary">Preload next %s image</string>
     <string name="settings_download_download_origin_image">Load original image</string>

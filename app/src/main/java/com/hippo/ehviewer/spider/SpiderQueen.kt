@@ -166,6 +166,7 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
     }
 
     private fun notifyAllPageDownloaded() {
+        mWorkerScope.restoreHathRegionIfNeeded()
         val finished = mFinishedPages.get()
         val total = mPageStateArray.size
         if (finished == total) {
@@ -692,7 +693,17 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
         private var mLastRetryFinished = -1
         private val mSkipHathChains = ConcurrentHashMap<Int, MutableList<String>>()
 
+        @Volatile
+        private var mSwitchedToSecondaryHath = false
+
         fun isInDownloadMode(): Boolean = isDownloadMode
+
+        fun restoreHathRegionIfNeeded() {
+            if (mSwitchedToSecondaryHath) {
+                mSwitchedToSecondaryHath = false
+                launchIO { HathRegionSwitcher.restorePrimaryOrOriginal() }
+            }
+        }
 
         @Synchronized
         fun exitDownloadMode() {
@@ -704,6 +715,10 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
                 mLastRetryFinished = -1
             }
             mSkipHathChains.clear()
+            if (mSwitchedToSecondaryHath) {
+                mSwitchedToSecondaryHath = false
+                launchIO { HathRegionSwitcher.restorePrimaryOrOriginal() }
+            }
         }
 
         fun scheduleRetryFailedPages() {
@@ -758,10 +773,32 @@ class SpiderQueen private constructor(val galleryInfo: GalleryInfo) : CoroutineS
                         prevJobs.forEach { it.join() }
                         if (mDownloadReference <= 0 || !isDownloadMode) return@launch
 
+                        var regionSwitched = false
+                        val secondaryRegion = Settings.secondaryHathRegion
+                        if (secondaryRegion.isNotBlank()) {
+                            val useSecondary = (mRetryRound % 2 == 0)
+                            regionSwitched = if (useSecondary) {
+                                HathRegionSwitcher.switchRegion(secondaryRegion).also { switched ->
+                                    if (switched) mSwitchedToSecondaryHath = true
+                                }
+                            } else {
+                                HathRegionSwitcher.restorePrimaryOrOriginal().also { restored ->
+                                    if (restored) mSwitchedToSecondaryHath = false
+                                }
+                            }
+                            if (regionSwitched) {
+                                failedIndices.forEach { mSkipHathChains.remove(it) }
+                            }
+                        }
+
                         synchronized(mFetcherJobMap) {
                             for (index in failedIndices) {
                                 if (mFetcherJobMap[index]?.isActive != true) {
-                                    doLaunchDownloadJob(index, force = false, useLastSkipHath = true)
+                                    doLaunchDownloadJob(
+                                        index,
+                                        force = false,
+                                        useLastSkipHath = !regionSwitched,
+                                    )
                                 }
                             }
                         }

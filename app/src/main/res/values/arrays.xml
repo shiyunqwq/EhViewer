@@ -313,4 +313,37 @@
         <item>2</item>
     </string-array>
 
+    <string-array name="hath_region_primary_entries">
+        <item>@string/settings_download_hath_region_keep</item>
+        <item>@string/settings_download_hath_region_auto</item>
+        <item>@string/settings_download_hath_region_eu</item>
+        <item>@string/settings_download_hath_region_asia</item>
+        <item>@string/settings_download_hath_region_na</item>
+        <item>@string/settings_download_hath_region_sa</item>
+        <item>@string/settings_download_hath_region_oc</item>
+        <item>@string/settings_download_hath_region_af</item>
+    </string-array>
+
+    <string-array name="hath_region_secondary_entries">
+        <item>@string/settings_download_hath_region_disabled</item>
+        <item>@string/settings_download_hath_region_auto</item>
+        <item>@string/settings_download_hath_region_eu</item>
+        <item>@string/settings_download_hath_region_asia</item>
+        <item>@string/settings_download_hath_region_na</item>
+        <item>@string/settings_download_hath_region_sa</item>
+        <item>@string/settings_download_hath_region_oc</item>
+        <item>@string/settings_download_hath_region_af</item>
+    </string-array>
+
+    <string-array name="hath_region_entry_values" translatable="false">
+        <item></item>
+        <item>auto</item>
+        <item>eu</item>
+        <item>asia</item>
+        <item>na</item>
+        <item>sa</item>
+        <item>oc</item>
+        <item>af</item>
+    </string-array>
+
 </resources>

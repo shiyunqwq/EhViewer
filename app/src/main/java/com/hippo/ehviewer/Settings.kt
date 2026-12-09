@@ -196,6 +196,9 @@ object Settings {
     private const val DEFAULT_DOWNLOAD_TIMEOUT = 60
     const val KEY_TIMEOUT_SPEED = "timeout_speed"
     private const val DEFAULT_TIMEOUT_SPEED = 64
+    const val KEY_PRIMARY_HATH_REGION = "primary_hath_region"
+    const val KEY_SECONDARY_HATH_REGION = "secondary_hath_region"
+    private const val DEFAULT_HATH_REGION = ""
     const val KEY_PRELOAD_IMAGE = "preload_image"
     private const val DEFAULT_PRELOAD_IMAGE = 5
     const val KEY_DOWNLOAD_ORIGIN_IMAGE = "download_origin_image_"
@@ -911,6 +914,12 @@ object Settings {
 
     val timeoutSpeed: Int
         get() = getInt(KEY_TIMEOUT_SPEED, DEFAULT_TIMEOUT_SPEED)
+
+    val primaryHathRegion: String
+        get() = getString(KEY_PRIMARY_HATH_REGION, DEFAULT_HATH_REGION).orEmpty()
+
+    val secondaryHathRegion: String
+        get() = getString(KEY_SECONDARY_HATH_REGION, DEFAULT_HATH_REGION).orEmpty()
 
     val preloadImage: Int
         get() = getIntFromStr(KEY_PRELOAD_IMAGE, DEFAULT_PRELOAD_IMAGE)

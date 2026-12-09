@@ -91,6 +91,22 @@
         app:iconSpaceReserved="false" />
 
     <rikka.preference.SimpleMenuPreference
+        android:defaultValue=""
+        android:key="primary_hath_region"
+        android:title="@string/settings_download_primary_hath_region"
+        app:entries="@array/hath_region_primary_entries"
+        app:entryValues="@array/hath_region_entry_values"
+        app:iconSpaceReserved="false" />
+
+    <rikka.preference.SimpleMenuPreference
+        android:defaultValue=""
+        android:key="secondary_hath_region"
+        android:title="@string/settings_download_secondary_hath_region"
+        app:entries="@array/hath_region_secondary_entries"
+        app:entryValues="@array/hath_region_entry_values"
+        app:iconSpaceReserved="false" />
+
+    <rikka.preference.SimpleMenuPreference
         android:defaultValue="5"
         android:key="preload_image"
         android:title="@string/settings_download_preload_image"
