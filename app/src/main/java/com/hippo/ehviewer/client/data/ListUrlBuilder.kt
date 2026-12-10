@@ -50,6 +50,9 @@ data class ListUrlBuilder(
     val isExcludeDownloaded: Boolean
         get() = advanceSearch != -1 && (advanceSearch and AdvanceSearchTable.EXCLUDE_DOWNLOADED) != 0
 
+    val isDisableTitleFilter: Boolean
+        get() = advanceSearch != -1 && (advanceSearch and AdvanceSearchTable.SF_TITLE) != 0
+
     fun reset() {
         mode = MODE_NORMAL
         mPrev = null
@@ -302,7 +305,7 @@ data class ListUrlBuilder(
             }
             // Advance search
             val serverAdvanceSearch = if (advanceSearch != -1) {
-                advanceSearch and AdvanceSearchTable.EXCLUDE_DOWNLOADED.inv()
+                advanceSearch and (AdvanceSearchTable.EXCLUDE_DOWNLOADED or AdvanceSearchTable.SF_TITLE).inv()
             } else {
                 -1
             }

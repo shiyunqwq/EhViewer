@@ -180,10 +180,13 @@ object EhEngine {
         url: String,
         filter: Boolean,
         literalTitleTokens: List<String> = emptyList(),
+        disableTitleFilter: Boolean = false,
     ) {
         // Filter title and uploader
         if (filter) {
-            list.removeAll { !sEhFilter.filterTitle(it) || !sEhFilter.filterUploader(it) }
+            list.removeAll {
+                (!disableTitleFilter && !sEhFilter.filterTitle(it)) || !sEhFilter.filterUploader(it)
+            }
         }
         var hasTags = false
         var hasPages = false
@@ -203,7 +206,7 @@ object EhEngine {
                 hasMissingTitleJpn = true
             }
         }
-        val needBothTitles = (filter && sEhFilter.needTitles()) || literalTitleTokens.isNotEmpty()
+        val needBothTitles = (filter && !disableTitleFilter && sEhFilter.needTitles()) || literalTitleTokens.isNotEmpty()
         val needApi = (filter && sEhFilter.needTags() && !hasTags) ||
             (needBothTitles && hasMissingTitleJpn) ||
             (Settings.showGalleryPages && !hasPages) ||
@@ -216,7 +219,7 @@ object EhEngine {
         if (filter) {
             // Thumbnail mode need filter uploader again
             list.removeAll {
-                !sEhFilter.filterTitle(it) ||
+                (!disableTitleFilter && !sEhFilter.filterTitle(it)) ||
                     !sEhFilter.filterUploader(it) ||
                     !sEhFilter.filterTag(it) ||
                     !sEhFilter.filterTagNamespace(it)
@@ -230,11 +233,12 @@ object EhEngine {
     suspend fun getGalleryList(
         url: String,
         literalTitleTokens: List<String> = emptyList(),
+        disableTitleFilter: Boolean = false,
     ): GalleryListParser.Result {
         val referer = EhUrl.referer
         Log.d(TAG, url)
         return EhRequestBuilder(url, referer).executeAndParsingWith(GalleryListParser::parse)
-            .apply { fillGalleryList(galleryInfoList, url, true, literalTitleTokens) }
+            .apply { fillGalleryList(galleryInfoList, url, true, literalTitleTokens, disableTitleFilter) }
     }
 
     suspend fun fillGalleryListByApi(

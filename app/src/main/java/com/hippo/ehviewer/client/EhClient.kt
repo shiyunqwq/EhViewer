@@ -50,6 +50,7 @@ object EhClient {
         METHOD_GET_GALLERY_LIST -> EhEngine.getGalleryList(
             params[0] as String,
             (params.getOrNull(1) as? List<String>).orEmpty(),
+            (params.getOrNull(2) as? Boolean) == true,
         )
 
         METHOD_GET_GALLERY_DETAIL -> EhEngine.getGalleryDetail(

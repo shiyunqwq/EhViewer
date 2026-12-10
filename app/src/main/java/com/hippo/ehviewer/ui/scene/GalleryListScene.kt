@@ -1768,7 +1768,7 @@ class GalleryListScene :
             request.setCallback(
                 GetGalleryListListener(context, taskId),
             )
-            request.setArgs(url, getLiteralTitleTokens())
+            request.setArgs(url, getLiteralTitleTokens(), mUrlBuilder.isDisableTitleFilter)
             request.enqueue(this@GalleryListScene)
         }
 
@@ -1797,7 +1797,7 @@ class GalleryListScene :
             request.setCallback(
                 GetGalleryListListener(context, taskId),
             )
-            request.setArgs(url, getLiteralTitleTokens())
+            request.setArgs(url, getLiteralTitleTokens(), mUrlBuilder.isDisableTitleFilter)
             request.enqueue(this@GalleryListScene)
         }
 
