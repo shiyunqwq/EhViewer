@@ -39,8 +39,8 @@ import com.hippo.ehviewer.client.thumbUrl
 import com.hippo.ehviewer.widget.TileThumb
 import com.hippo.widget.recyclerview.AutoStaggeredGridLayoutManager
 import com.hippo.yorozuya.ViewUtils
-import com.hippo.ehviewer.download.DownloadManager
-import com.hippo.ehviewer.download.OlderVersionMatcher as downloadManager
+import com.hippo.ehviewer.download.DownloadManager as downloadManager
+import com.hippo.ehviewer.download.OlderVersionMatcher
 
 @SuppressLint("InflateParams")
 internal abstract class GalleryAdapter(
