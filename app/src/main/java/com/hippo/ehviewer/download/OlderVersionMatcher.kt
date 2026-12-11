@@ -29,23 +29,26 @@ object OlderVersionMatcher {
     @Volatile
     private var cachedIndex: IndexSnapshot? = null
 
-    private val REGEX_BRACKET_GROUPS = Regex("\[[^\]]*]|\([^)]*\)|\{[^}]*\}|【[^】]*】")
-    private val REGEX_EVENT_PREFIX = Regex("^\((?:c\d+|comic1[^)]*|例大祭[^)]*|ff\d+|pf\d+|sc\d+|コミトレ[^)]*|サンクリ[^)]*|紅楼夢[^)]*)\)\s*", RegexOption.IGNORE_CASE)
-    private val REGEX_FIRST_AUTHOR_BRACKET = Regex("^\[([^\]]+)]")
-    private val REGEX_DATE_RANGE = Regex(
-        "(?:\d{2,4}[./\-年])?\d{1,2}[./\-月]\d{1,2}日?\s*[~\-–—～至到]+\s*(?:\d{2,4}[./\-年])?\d{1,2}[./\-月]\d{1,2}日?",
-    )
-    private val REGEX_YEAR_MONTH_RANGE = Regex(
-        "\d{4}[./\-年]\d{1,2}月?\s*[~\-–—～至到]+\s*(?:\d{4}[./\-年])?\d{1,2}月?",
-    )
-    private val REGEX_FULL_DATE = Regex("\b\d{4}[./\-年]\d{1,2}(?:[./\-月]\d{1,2}日?)?\b")
-    private val REGEX_TRAILING_SHORT_DATE = Regex("(?:^|\s)\d{1,2}[./\-]\d{1,2}(?=\s|$)")
-    private val REGEX_VERSION = Regex("\b(?:ver\.?|v|rev\.?|r)\s*\d+(?:\.\d+)*[a-z]?\b", RegexOption.IGNORE_CASE)
-    private val REGEX_UPDATE_WORDS = Regex(
-        "(?:\b(?:ongoing|updated?|fix(?:ed)?|uncensored|decensored|digital|dl)\b|更新|加笔|加筆|修正|补完|補完|完全版|完整版|无修正|無修正|汉化|漢化)",
+    private val REGEX_BRACKET_GROUPS = Regex("""\[[^\]]*]|\([^)]*\)|\{[^}]*\}|【[^】]*】""")
+    private val REGEX_EVENT_PREFIX = Regex(
+        """^\((?:c\d+|comic1[^)]*|例大祭[^)]*|ff\d+|pf\d+|sc\d+|コミトレ[^)]*|サンクリ[^)]*|紅楼夢[^)]*)\)\s*""",
         RegexOption.IGNORE_CASE,
     )
-    private val REGEX_PUNCT_SPACE = Regex("[\s\-_~～·•・,，。:：;；!?！？/|\\]+")
+    private val REGEX_FIRST_AUTHOR_BRACKET = Regex("""^\[([^\]]+)]""")
+    private val REGEX_DATE_RANGE = Regex(
+        """(?:\d{2,4}[./\-年])?\d{1,2}[./\-月]\d{1,2}日?\s*[~\-–—～至到]+\s*(?:\d{2,4}[./\-年])?\d{1,2}[./\-月]\d{1,2}日?""",
+    )
+    private val REGEX_YEAR_MONTH_RANGE = Regex(
+        """\d{4}[./\-年]\d{1,2}月?\s*[~\-–—～至到]+\s*(?:\d{4}[./\-年])?\d{1,2}月?""",
+    )
+    private val REGEX_FULL_DATE = Regex("""\b\d{4}[./\-年]\d{1,2}(?:[./\-月]\d{1,2}日?)?\b""")
+    private val REGEX_TRAILING_SHORT_DATE = Regex("""(?:^|\s)\d{1,2}[./\-]\d{1,2}(?=\s|$)""")
+    private val REGEX_VERSION = Regex("""\b(?:ver\.?|v|rev\.?|r)\s*\d+(?:\.\d+)*[a-z]?\b""", RegexOption.IGNORE_CASE)
+    private val REGEX_UPDATE_WORDS = Regex(
+        """(?:\b(?:ongoing|updated?|fix(?:ed)?|uncensored|decensored|digital|dl)\b|更新|加笔|加筆|修正|补完|補完|完全版|完整版|无修正|無修正|汉化|漢化)""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val REGEX_PUNCT_SPACE = Regex("""[\s\-_~～·•・,，。:：;；!?！？/|\\]+""")
 
     private const val MIN_CORE_LENGTH = 4
 
