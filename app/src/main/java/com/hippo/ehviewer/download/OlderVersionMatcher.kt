@@ -1,5 +1,6 @@
 package com.hippo.ehviewer.download
 
+import android.content.Context
 import android.util.LruCache
 import com.hippo.ehviewer.EhApplication
 import com.hippo.ehviewer.client.data.GalleryDetail
@@ -9,19 +10,18 @@ import com.hippo.ehviewer.dao.DownloadInfo
 import java.text.Normalizer
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Purely local, zero-network matcher that detects whether the user's download list
- * already contains an older version of a gallery shown in browse/search results.
+ * Purely local, zero-network matcher that detects:
+ * 1. In browse/search lists: whether the user's download list already contains an older version.
+ * 2. In the download list: whether a downloaded gallery has a known newer version not yet downloaded.
  *
- * Performance design:
- * - All full-list indexing and incremental add/remove updates run on a dedicated
- *   single-threaded background executor (never blocking the Android UI thread).
- * - UI lookups use lock-free ConcurrentHashMap reads + LruCache for normalized
- *   title keys, keeping onBindViewHolder strictly O(1) with zero stutter on
- *   double-tap download or fast scrolling.
+ * All full-list indexing and incremental add/remove updates run on a dedicated
+ * single-threaded background executor (never blocking the Android UI thread).
  */
 object OlderVersionMatcher {
     private data class Entry(
@@ -47,6 +47,9 @@ object OlderVersionMatcher {
     // Accessed exclusively by [worker] for O(1) incremental removals.
     private val gidToKeys = HashMap<Long, List<String>>()
 
+    // Maps an outdated downloaded gid -> a newer non-downloaded gid seen while browsing.
+    private val matchedNewerByOldGid = ConcurrentHashMap<Long, Long>()
+
     // Caches normalized (coreKey, artistKey) per raw title string to avoid repeated regex work on UI thread.
     private val titleNormCache = LruCache<String, Pair<String, String>>(1024)
 
@@ -59,6 +62,7 @@ object OlderVersionMatcher {
 
     @Volatile
     private var initialized: Boolean = false
+    private val initialBuildLatch = CountDownLatch(1)
 
     private val REGEX_BRACKET_GROUPS = Regex("""\[[^\]]*]|\([^)]*\)|\{[^}]*\}|【[^】]*】""")
     private val REGEX_EVENT_PREFIX = Regex(
@@ -86,6 +90,7 @@ object OlderVersionMatcher {
     private val downloadListener = object : DownloadManager.DownloadInfoListener {
         override fun onAdd(info: DownloadInfo, list: List<DownloadInfo>, position: Int) {
             val item = RawItem(info.gid, info.category, info.title, info.titleJpn)
+            matchedNewerByOldGid.entries.removeIf { it.value == info.gid }
             worker.execute {
                 addItemOnWorker(item)
                 indexVersion.incrementAndGet()
@@ -108,6 +113,7 @@ object OlderVersionMatcher {
 
         override fun onRemove(info: DownloadInfo, list: List<DownloadInfo>, position: Int) {
             val gid = info.gid
+            matchedNewerByOldGid.remove(gid)
             worker.execute {
                 removeItemOnWorker(gid)
                 indexVersion.incrementAndGet()
@@ -124,13 +130,29 @@ object OlderVersionMatcher {
         scheduleFullRebuildFromUi()
     }
 
+    /**
+     * Used before applying the advanced-search "only show updates for downloads" filter
+     * so the very first search right after startup waits briefly if the initial background
+     * index build is still finishing. Once built, this returns immediately in O(1).
+     */
+    fun ensureIndexReadyForFilter() {
+        ensureInitializedOnUi()
+        if (initialBuildLatch.count > 0L) {
+            runCatching { initialBuildLatch.await(400L, TimeUnit.MILLISECONDS) }
+        }
+    }
+
     private fun scheduleFullRebuildFromUi() {
         val snapshot = DownloadManager.allDownloadInfoList.map {
             RawItem(it.gid, it.category, it.title, it.titleJpn)
         }
         worker.execute {
-            rebuildAllOnWorker(snapshot)
-            indexVersion.incrementAndGet()
+            try {
+                rebuildAllOnWorker(snapshot)
+                indexVersion.incrementAndGet()
+            } finally {
+                initialBuildLatch.countDown()
+            }
         }
     }
 
@@ -221,7 +243,8 @@ object OlderVersionMatcher {
         }
 
         // O(1) exact known-upgrade checks (avoids O(N) LinkedList scan on UI thread)
-        if (hasExactKnownOlderVersionO1(gi)) {
+        findExactKnownOlderVersionO1(gi)?.let { oldGid ->
+            matchedNewerByOldGid[oldGid] = gi.gid
             return true
         }
 
@@ -238,7 +261,7 @@ object OlderVersionMatcher {
         }
 
         val titles = collectTitles(gi.title, gi.titleJpn)
-        var matched = false
+        var matchedOldGid: Long? = null
         for (rawTitle in titles) {
             val (coreKey, artistKey) = getNormalizedTitleAndArtist(rawTitle)
             if (coreKey.length < MIN_CORE_LENGTH) continue
@@ -247,31 +270,58 @@ object OlderVersionMatcher {
                 if (entry.gid >= gi.gid) continue
                 if (entry.category > 0 && gi.category > 0 && entry.category != gi.category) continue
                 if (artistKey.isNotEmpty() && entry.artistKey.isNotEmpty() && artistKey != entry.artistKey) continue
-                matched = true
+                matchedOldGid = entry.gid
                 break
             }
-            if (matched) break
+            if (matchedOldGid != null) break
         }
 
+        val matched = matchedOldGid != null
+        if (matchedOldGid != null) {
+            matchedNewerByOldGid[matchedOldGid] = gi.gid
+        }
         resultCache.put(gi.gid, matched)
         return matched
     }
 
-    private fun hasExactKnownOlderVersionO1(gi: GalleryInfo): Boolean {
+    /**
+     * O(1) check used in DownloadsScene to show the orange indicator on downloaded galleries
+     * that have a known newer version not yet updated/downloaded.
+     */
+    fun hasNewerVersionAvailable(context: Context, gid: Long): Boolean {
+        if (DownloadUpdateChecker.isOutdated(context, gid)) {
+            return true
+        }
+        val newerGid = matchedNewerByOldGid[gid]
+        if (newerGid != null) {
+            if (DownloadManager.containDownloadInfo(newerGid)) {
+                matchedNewerByOldGid.remove(gid, newerGid)
+            } else {
+                return true
+            }
+        }
+        val cachedDetail = EhApplication.galleryDetailCache[gid]
+        if (cachedDetail != null && cachedDetail.newerVersions.any { it.gid > gid && !DownloadManager.containDownloadInfo(it.gid) }) {
+            return true
+        }
+        return false
+    }
+
+    private fun findExactKnownOlderVersionO1(gi: GalleryInfo): Long? {
         val selfGid = gi.gid
         val detailParent = (gi as? GalleryDetail)?.parent
             ?: EhApplication.galleryDetailCache[selfGid]?.parent
         GalleryDetailUrlParser.parse(detailParent)?.gid?.let { parentGid ->
             if (parentGid != selfGid && DownloadManager.containDownloadInfo(parentGid)) {
-                return true
+                return parentGid
             }
         }
         DownloadUpdateChecker.findOutdatedGidForLatest(selfGid)?.let { outdatedGid ->
             if (outdatedGid != selfGid && DownloadManager.containDownloadInfo(outdatedGid)) {
-                return true
+                return outdatedGid
             }
         }
-        return false
+        return null
     }
 
     private fun getNormalizedTitleAndArtist(raw: String): Pair<String, String> {

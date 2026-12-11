@@ -48,6 +48,7 @@ class AdvanceSearchTable @JvmOverloads constructor(
     private var mSft: CheckBox
     private var mSfTitle: CheckBox
     private var mExcludeDownloaded: CheckBox
+    private var mOnlyHasOlderVersion: CheckBox
 
     init {
         orientation = VERTICAL
@@ -70,6 +71,7 @@ class AdvanceSearchTable @JvmOverloads constructor(
         mSfTitle = row4.getChildAt(3) as CheckBox
         val row5 = getChildAt(5) as ViewGroup
         mExcludeDownloaded = row5.getChildAt(0) as CheckBox
+        mOnlyHasOlderVersion = row5.getChildAt(1) as CheckBox
         mSpt.setOnEditorActionListener { v: TextView, _: Int, _: KeyEvent? ->
             val nextView = v.focusSearch(FOCUS_DOWN)
             nextView?.requestFocus(FOCUS_DOWN)
@@ -87,6 +89,7 @@ class AdvanceSearchTable @JvmOverloads constructor(
             if (mSft.isChecked) advanceSearch = advanceSearch or SFT
             if (mSfTitle.isChecked) advanceSearch = advanceSearch or SF_TITLE
             if (mExcludeDownloaded.isChecked) advanceSearch = advanceSearch or EXCLUDE_DOWNLOADED
+            if (mOnlyHasOlderVersion.isChecked) advanceSearch = advanceSearch or ONLY_HAS_OLDER_VERSION
             return advanceSearch
         }
         set(advanceSearch) {
@@ -97,6 +100,7 @@ class AdvanceSearchTable @JvmOverloads constructor(
             mSft.isChecked = NumberUtils.int2boolean(advanceSearch and SFT)
             mSfTitle.isChecked = NumberUtils.int2boolean(advanceSearch and SF_TITLE)
             mExcludeDownloaded.isChecked = NumberUtils.int2boolean(advanceSearch and EXCLUDE_DOWNLOADED)
+            mOnlyHasOlderVersion.isChecked = NumberUtils.int2boolean(advanceSearch and ONLY_HAS_OLDER_VERSION)
         }
 
     var minRating: Int
@@ -182,6 +186,7 @@ class AdvanceSearchTable @JvmOverloads constructor(
         const val SFT = 0x400
         const val EXCLUDE_DOWNLOADED = 0x800
         const val SF_TITLE = 0x1000
+        const val ONLY_HAS_OLDER_VERSION = 0x2000
         private const val STATE_KEY_SUPER = "super"
         private const val STATE_KEY_ADVANCE_SEARCH = "advance_search"
         private const val STATE_KEY_MIN_RATING = "min_rating"

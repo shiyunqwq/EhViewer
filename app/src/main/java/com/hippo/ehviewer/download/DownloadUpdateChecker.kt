@@ -121,6 +121,12 @@ object DownloadUpdateChecker {
         return synchronized(lock) { HashSet(set) }
     }
 
+    /** O(1) check whether [gid] is persisted as having a newer version. */
+    fun isOutdated(context: Context, gid: Long): Boolean {
+        val set = ensureLoaded(context)
+        return synchronized(lock) { set.contains(gid) }
+    }
+
     fun removeOutdated(context: Context, gid: Long) {
         latestToOldGid.entries.removeIf { it.value == gid }
         val set = ensureLoaded(context)

@@ -63,6 +63,17 @@
             android:layout_alignLeft="@id/title"
             android:layout_marginTop="2dp" />
 
+        <ImageView
+            android:id="@+id/older_version"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_alignTop="@id/rating"
+            android:layout_alignBottom="@id/rating"
+            android:layout_marginLeft="6dp"
+            android:layout_toRightOf="@id/rating"
+            android:visibility="gone"
+            app:srcCompat="@drawable/v_older_version_x16" />
+
         <TextView
             android:id="@+id/category"
             style="@style/CardMessage"

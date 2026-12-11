@@ -181,11 +181,23 @@
         android:layout_marginTop="@dimen/advance_search_table_item_margin">
 
         <com.google.android.material.checkbox.MaterialCheckBox
-            android:layout_width="wrap_content"
+            android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_gravity="center_vertical"
+            android:layout_marginRight="@dimen/advance_search_table_item_margin"
+            android:layout_weight="1"
             android:minWidth="0dp"
             android:minHeight="0dp"
             android:text="@string/search_exclude_downloaded" />
+
+        <com.google.android.material.checkbox.MaterialCheckBox
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center_vertical"
+            android:layout_marginLeft="@dimen/advance_search_table_item_margin"
+            android:layout_weight="1"
+            android:minWidth="0dp"
+            android:minHeight="0dp"
+            android:text="@string/search_only_has_older_version" />
     </LinearLayout>
 </merge>

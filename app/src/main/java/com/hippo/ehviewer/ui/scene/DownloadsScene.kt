@@ -77,6 +77,7 @@ import com.hippo.ehviewer.download.DownloadManager.DownloadInfoListener
 import com.hippo.ehviewer.download.DownloadService
 import com.hippo.ehviewer.download.DownloadService.Companion.clear
 import com.hippo.ehviewer.download.DownloadUpdateChecker
+import com.hippo.ehviewer.download.OlderVersionMatcher
 import com.hippo.ehviewer.download.DuplicateTitleFinder
 import com.hippo.ehviewer.download.GalleryUpgradeHelper
 import com.hippo.ehviewer.download.TitleSimilaritySorter
@@ -1508,6 +1509,7 @@ class DownloadsScene :
         val rating: SimpleRatingView = itemView.findViewById(R.id.rating)
         val category: TextView = itemView.findViewById(R.id.category)
         val pages: TextView = itemView.findViewById(R.id.pages)
+        val olderVersion: ImageView? = itemView.findViewById(R.id.older_version)
         val start: View = itemView.findViewById(R.id.start)
         val stop: View = itemView.findViewById(R.id.stop)
         val move: View = itemView.findViewById(R.id.move)
@@ -1610,6 +1612,8 @@ class DownloadsScene :
             holder.title.text = EhUtils.getSuitableTitle(info)
             holder.uploader.text = info.uploader
             holder.rating.rating = info.rating
+            val hasNewerVersion = context?.let { OlderVersionMatcher.hasNewerVersionAvailable(it, info.gid) } == true
+            holder.olderVersion?.visibility = if (hasNewerVersion) View.VISIBLE else View.GONE
             val category = holder.category
             val newCategoryText = EhUtils.getCategory(info.category)
             if (!newCategoryText.contentEquals(category.text)) {

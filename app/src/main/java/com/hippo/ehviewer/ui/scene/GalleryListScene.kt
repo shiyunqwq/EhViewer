@@ -96,6 +96,7 @@ import com.hippo.ehviewer.dao.DownloadInfo
 import com.hippo.ehviewer.dao.Filter
 import com.hippo.ehviewer.dao.QuickSearch
 import com.hippo.ehviewer.download.DownloadManager
+import com.hippo.ehviewer.download.OlderVersionMatcher
 import com.hippo.ehviewer.download.DownloadManager.DownloadInfoListener
 import com.hippo.ehviewer.ui.CommonOperations
 import com.hippo.ehviewer.ui.dialog.SelectItemWithIconAdapter
@@ -1474,12 +1475,18 @@ class GalleryListScene :
 
     private fun onGetGalleryListSuccess(result: GalleryListParser.Result, taskId: Int) {
         if (mHelper != null && mHelper!!.isCurrentTask(taskId)) {
-            if (mUrlBuilder.isExcludeDownloaded) {
+            if (mUrlBuilder.isOnlyHasOlderVersion) {
+                OlderVersionMatcher.ensureIndexReadyForFilter()
+                result.galleryInfoList.removeAll { gi ->
+                    mDownloadManager.containDownloadInfo(gi.gid) ||
+                        !OlderVersionMatcher.hasOlderVersionInDownloads(gi)
+                }
+            } else if (mUrlBuilder.isExcludeDownloaded) {
                 result.galleryInfoList.removeAll { mDownloadManager.containDownloadInfo(it.gid) }
             }
             val hasLiteralTitleFilter = (mUrlBuilder.mode == ListUrlBuilder.MODE_NORMAL || mUrlBuilder.mode == MODE_SUBSCRIPTION) &&
                 TitleSearchHelper.extractLiteralTitleTokens(mUrlBuilder.keyword).isNotEmpty()
-            if (mUrlBuilder.isExcludeDownloaded || hasLiteralTitleFilter) {
+            if (mUrlBuilder.isExcludeDownloaded || mUrlBuilder.isOnlyHasOlderVersion || hasLiteralTitleFilter) {
                 if (result.galleryInfoList.isEmpty() && !mIsTopList) {
                     val nextIndex = if (mHelper!!.lastRequestIsNext) result.next else result.prev
                     if (nextIndex != null && mHelper!!.canAutoSkipEmptyPage()) {
