@@ -844,4 +844,10 @@
     <string name="reader_sidebar_thumb">Page thumbnail</string>
     <string name="reader_sidebar_page">Page %d</string>
     <string name="reader_auto_transfer">Auto page turn</string>
+    <string name="download_update_run_in_background">Run in background</string>
+    <string name="download_update_moved_to_background">Running in background. Check notifications for progress.</string>
+    <string name="download_update_channel_name">Update check progress</string>
+    <string name="download_update_running_in_background">An update check is already running in the background.</string>
+    <string name="download_update_stop_background">Stop check</string>
+    <string name="download_update_keep_background">Keep running</string>
 </resources>

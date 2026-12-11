@@ -41,6 +41,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -108,6 +109,7 @@ import com.hippo.yorozuya.collect.LongList
 import rikka.core.res.resolveColor
 import java.util.LinkedList
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 @SuppressLint("RtlHardcoded")
@@ -380,8 +382,23 @@ class DownloadsScene :
         }
     }
 
+    private fun showBackgroundCheckRunningDialog(context: Context) {
+        AlertDialog.Builder(context)
+            .setTitle(R.string.download_filter_has_update)
+            .setMessage(R.string.download_update_running_in_background)
+            .setPositiveButton(R.string.download_update_keep_background, null)
+            .setNegativeButton(R.string.download_update_stop_background) { _: DialogInterface?, _: Int ->
+                DownloadUpdateChecker.cancelActiveJob(context)
+            }
+            .show()
+    }
+
     private fun startUpdateCheck() {
         val context = context ?: return
+        if (DownloadUpdateChecker.isRunning()) {
+            showBackgroundCheckRunningDialog(context)
+            return
+        }
         if (mFilterJob?.isActive == true) return
         val appContext = context.applicationContext
         val targets = ArrayList<DownloadInfo>(getCurrentLabelList())
@@ -390,6 +407,11 @@ class DownloadsScene :
             return
         }
         val targetGids = targets.mapTo(HashSet()) { it.gid }
+        val notifTitle = appContext.getString(R.string.download_filter_has_update)
+        val inBackground = AtomicBoolean(false)
+        val lastChecked = AtomicInteger(0)
+        val lastTotal = AtomicInteger(targets.size)
+        val lastFound = AtomicInteger(0)
 
         @SuppressLint("InflateParams")
         val dialogView = layoutInflater.inflate(R.layout.preference_dialog_check_update, null)
@@ -398,42 +420,94 @@ class DownloadsScene :
             .setTitle(R.string.download_filter_has_update)
             .setView(dialogView)
             .setCancelable(false)
-            .setNegativeButton(android.R.string.cancel) { _: DialogInterface?, _: Int -> mFilterJob?.cancel() }
+            .setPositiveButton(R.string.download_update_run_in_background) { d: DialogInterface, _: Int ->
+                inBackground.set(true)
+                d.dismiss()
+                DownloadUpdateChecker.showProgressNotification(
+                    appContext,
+                    notifTitle,
+                    lastChecked.get(),
+                    lastTotal.get(),
+                    lastFound.get(),
+                )
+                showTip(R.string.download_update_moved_to_background, LENGTH_SHORT)
+            }
+            .setNegativeButton(android.R.string.cancel) { _: DialogInterface?, _: Int ->
+                DownloadUpdateChecker.cancelActiveJob(appContext)
+            }
             .show()
-        mFilterJob = lifecycleScope.launchIO {
+
+        val job = DownloadUpdateChecker.backgroundScope.launch {
             var failed = 0
             var rateLimited = false
+            var cancelled = false
             try {
-                val result = DownloadUpdateChecker.check(appContext, targets) { checked, total, found ->
-                    withUIContext {
-                        progressText.text = appContext.getString(
-                            R.string.settings_download_check_update_progress,
+                val result = DownloadUpdateChecker.check(
+                    context = appContext,
+                    infos = targets,
+                    skipRecentlyChecked = true,
+                ) { checked, total, found ->
+                    lastChecked.set(checked)
+                    lastTotal.set(total)
+                    lastFound.set(found)
+                    if (inBackground.get()) {
+                        DownloadUpdateChecker.showProgressNotification(
+                            appContext,
+                            notifTitle,
                             checked,
                             total,
                             found,
                         )
+                    } else {
+                        withUIContext {
+                            progressText.text = appContext.getString(
+                                R.string.settings_download_check_update_progress,
+                                checked,
+                                total,
+                                found,
+                            )
+                        }
                     }
                 }
                 failed = result.failed
                 rateLimited = result.rateLimited
+            } catch (e: CancellationException) {
+                cancelled = true
+                throw e
             } finally {
+                if (DownloadUpdateChecker.activeJob == currentCoroutineContext()[Job]) {
+                    DownloadUpdateChecker.activeJob = null
+                }
                 withContext(NonCancellable + Dispatchers.Main) {
                     runCatching {
                         if (dialog.isShowing) dialog.dismiss()
                     }
+                    val updatedOutdated = DownloadUpdateChecker.outdatedGids(appContext)
+                    val found = updatedOutdated.count { it in targetGids }
+                    val summaryMsg = when {
+                        cancelled -> appContext.getString(R.string.settings_download_check_update_cancelled, found)
+                        rateLimited -> appContext.getString(R.string.download_update_rate_limited, found)
+                        found == 0 -> appContext.getString(R.string.download_update_none)
+                        else -> appContext.getString(R.string.download_update_check_done, found, failed)
+                    }
+                    if (inBackground.get()) {
+                        DownloadUpdateChecker.showCompletedNotification(appContext, notifTitle, summaryMsg)
+                    } else {
+                        DownloadUpdateChecker.cancelNotification(appContext)
+                    }
                     if (isAdded) {
-                        mOutdatedGids = DownloadUpdateChecker.outdatedGids(appContext)
-                        val found = mOutdatedGids.count { it in targetGids }
-                        when {
-                            rateLimited -> showTip(appContext.getString(R.string.download_update_rate_limited, found), LENGTH_LONG)
-                            found == 0 -> showTip(R.string.download_update_none, LENGTH_SHORT)
-                            else -> showTip(appContext.getString(R.string.download_update_check_done, found, failed), LENGTH_LONG)
+                        mOutdatedGids = updatedOutdated
+                        if (!inBackground.get()) {
+                            showTip(summaryMsg, LENGTH_LONG)
+                            applyFilterType(TYPE_HAS_UPDATE)
+                        } else {
+                            mAdapter?.notifyDataSetChanged()
                         }
-                        applyFilterType(TYPE_HAS_UPDATE)
                     }
                 }
             }
         }
+        DownloadUpdateChecker.activeJob = job
     }
 
     private fun startDuplicateTitleFilter() {
@@ -477,9 +551,18 @@ class DownloadsScene :
 
     private fun startUpgradeSelected(targets: List<DownloadInfo>) {
         val context = context ?: return
+        if (DownloadUpdateChecker.isRunning()) {
+            showBackgroundCheckRunningDialog(context)
+            return
+        }
         if (mFilterJob?.isActive == true || targets.isEmpty()) return
         val appContext = context.applicationContext
         val list = ArrayList(targets)
+        val notifTitle = appContext.getString(R.string.download_upgrade_selected)
+        val inBackground = AtomicBoolean(false)
+        val lastChecked = AtomicInteger(0)
+        val lastTotal = AtomicInteger(list.size)
+        val lastFound = AtomicInteger(0)
 
         @SuppressLint("InflateParams")
         val dialogView = layoutInflater.inflate(R.layout.preference_dialog_check_update, null)
@@ -488,10 +571,24 @@ class DownloadsScene :
             .setTitle(R.string.download_upgrade_selected)
             .setView(dialogView)
             .setCancelable(false)
-            .setNegativeButton(android.R.string.cancel) { _: DialogInterface?, _: Int -> mFilterJob?.cancel() }
+            .setPositiveButton(R.string.download_update_run_in_background) { d: DialogInterface, _: Int ->
+                inBackground.set(true)
+                d.dismiss()
+                DownloadUpdateChecker.showProgressNotification(
+                    appContext,
+                    notifTitle,
+                    lastChecked.get(),
+                    lastTotal.get(),
+                    lastFound.get(),
+                )
+                showTip(R.string.download_update_moved_to_background, LENGTH_SHORT)
+            }
+            .setNegativeButton(android.R.string.cancel) { _: DialogInterface?, _: Int ->
+                DownloadUpdateChecker.cancelActiveJob(appContext)
+            }
             .show()
 
-        mFilterJob = lifecycleScope.launchIO {
+        val job = DownloadUpdateChecker.backgroundScope.launch {
             val updatedCount = AtomicInteger(0)
             val failedCount = AtomicInteger(0)
             val foundCount = AtomicInteger(0)
@@ -502,6 +599,7 @@ class DownloadsScene :
                 val checkResult = DownloadUpdateChecker.check(
                     context = appContext,
                     infos = list,
+                    skipRecentlyChecked = false,
                     onFoundUpdate = { oldGid, latestGid, latestToken ->
                         if (latestGid != oldGid && processedOldGids.add(oldGid)) {
                             when (
@@ -538,14 +636,27 @@ class DownloadsScene :
                         }
                     },
                     onProgress = { checked, totalCount, found ->
+                        lastChecked.set(checked)
+                        lastTotal.set(totalCount)
+                        lastFound.set(found)
                         foundCount.set(found)
-                        withUIContext {
-                            progressText.text = appContext.getString(
-                                R.string.settings_download_check_update_progress,
+                        if (inBackground.get()) {
+                            DownloadUpdateChecker.showProgressNotification(
+                                appContext,
+                                notifTitle,
                                 checked,
                                 totalCount,
                                 found,
                             )
+                        } else {
+                            withUIContext {
+                                progressText.text = appContext.getString(
+                                    R.string.settings_download_check_update_progress,
+                                    checked,
+                                    totalCount,
+                                    found,
+                                )
+                            }
                         }
                     },
                 )
@@ -556,30 +667,43 @@ class DownloadsScene :
                 cancelled = true
                 throw e
             } finally {
+                if (DownloadUpdateChecker.activeJob == currentCoroutineContext()[Job]) {
+                    DownloadUpdateChecker.activeJob = null
+                }
                 withContext(NonCancellable + Dispatchers.Main) {
                     runCatching {
                         if (dialog.isShowing) dialog.dismiss()
                     }
+                    val updated = updatedCount.get()
+                    val failed = failedCount.get()
+                    val msg = when {
+                        cancelled -> appContext.getString(R.string.settings_download_check_update_cancelled, updated)
+                        rateLimited -> appContext.getString(R.string.download_update_rate_limited, foundCount.get())
+                        updated > 0 -> appContext.getString(R.string.settings_download_check_update_found, updated)
+                        failed > 0 -> appContext.getString(R.string.settings_download_check_update_done_with_errors, failed)
+                        else -> appContext.getString(R.string.settings_download_check_update_none)
+                    }
+                    if (inBackground.get()) {
+                        DownloadUpdateChecker.showCompletedNotification(appContext, notifTitle, msg)
+                    } else {
+                        DownloadUpdateChecker.cancelNotification(appContext)
+                    }
                     if (isAdded) {
-                        val updated = updatedCount.get()
-                        val failed = failedCount.get()
-                        val msg = when {
-                            cancelled -> appContext.getString(R.string.settings_download_check_update_cancelled, updated)
-                            rateLimited -> appContext.getString(R.string.download_update_rate_limited, foundCount.get())
-                            updated > 0 -> appContext.getString(R.string.settings_download_check_update_found, updated)
-                            failed > 0 -> appContext.getString(R.string.settings_download_check_update_done_with_errors, failed)
-                            else -> appContext.getString(R.string.settings_download_check_update_none)
+                        if (!inBackground.get()) {
+                            showTip(msg, LENGTH_LONG)
                         }
-                        showTip(msg, LENGTH_LONG)
                         if (mType == TYPE_HAS_UPDATE) {
                             mOutdatedGids = DownloadUpdateChecker.outdatedGids(appContext)
                             updateForLabel()
                             updateView()
+                        } else if (inBackground.get()) {
+                            mAdapter?.notifyDataSetChanged()
                         }
                     }
                 }
             }
         }
+        DownloadUpdateChecker.activeJob = job
     }
 
     private fun updateTitle() {

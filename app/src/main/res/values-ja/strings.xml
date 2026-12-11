@@ -682,4 +682,10 @@
     <plurals name="year">
         <item quantity="other">年</item>
     </plurals>
+    <string name="download_update_run_in_background">バックグラウンド実行</string>
+    <string name="download_update_moved_to_background">バックグラウンドで実行中です。通知バーで進捗を確認できます。</string>
+    <string name="download_update_channel_name">更新チェック進捗</string>
+    <string name="download_update_running_in_background">バックグラウンドで更新チェックを実行中です。</string>
+    <string name="download_update_stop_background">チェック停止</string>
+    <string name="download_update_keep_background">続行</string>
 </resources>

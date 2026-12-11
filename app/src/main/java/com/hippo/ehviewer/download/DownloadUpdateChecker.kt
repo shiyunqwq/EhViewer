@@ -15,17 +15,32 @@
  */
 package com.hippo.ehviewer.download
 
+import android.Manifest
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.content.SharedPreferences
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.app.NotificationChannelCompat
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import com.hippo.ehviewer.EhApplication
+import com.hippo.ehviewer.R
 import com.hippo.ehviewer.Settings
 import com.hippo.ehviewer.client.EhRequestBuilder
 import com.hippo.ehviewer.client.EhUrl
 import com.hippo.ehviewer.client.EhUtils
 import com.hippo.ehviewer.client.data.GalleryInfo
 import com.hippo.ehviewer.notification.EhAlertNotifier
+import com.hippo.ehviewer.ui.MainActivity
 import com.hippo.util.runSuspendCatching
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -38,13 +53,23 @@ import kotlin.random.Random
 
 /**
  * Checks downloaded galleries for newer versions serially with rate-limit protection
- * using lightweight HTML matching on `<div id="gnd">`, and persists which ones are outdated
- * so the download list can filter by "has update" without re-checking every time.
+ * using lightweight HTML matching on `<div id="gnd">`.
+ *
+ * Enhancements:
+ * - Incremental & resumable: persists per-gid check timestamps so galleries checked within
+ *   [RECENT_CHECK_TTL_MS] are skipped automatically (resuming where a previous run stopped).
+ * - Smart priority ordering: checks likely-updating collections (date/version/ongoing/pixiv/fanbox)
+ *   and newer galleries first.
+ * - Background execution & notification progress bar support via [backgroundScope].
  */
 object DownloadUpdateChecker {
     private const val PREF_NAME = "download_update_checker"
     private const val KEY_OUTDATED_GIDS = "outdated_gids"
     private const val KEY_HAS_CHECKED = "has_checked"
+    private const val KEY_LAST_CHECKED_TIMES = "last_checked_times"
+
+    private const val NOTIFICATION_ID_PROGRESS = 103
+    private const val RECENT_CHECK_TTL_MS = 7L * 24L * 60L * 60L * 1000L
 
     // Serial requests with pacing and cooldown to avoid triggering IP bans
     private const val CONCURRENCY = 1
@@ -60,6 +85,23 @@ object DownloadUpdateChecker {
 
     private const val GND_MARKER = "id=\"gnd\""
     private val PATTERN_GALLERY_LINK = Regex("""/g/(\d+)/([0-9a-f]+)/""")
+    private val PATTERN_LIKELY_UPDATING = Regex(
+        """(?:\b(?:ongoing|pixiv|fanbox|patreon|fantia|gumroad|skeb|ver\.?\s*\d|v\d+(?:\.\d+)+)\b|\d{1,2}[./\-]\d{1,2}\s*[~\-–—～至到]\s*\d{1,2}[./\-]\d{1,2}|合集|更新|连载|連載|图包|圖包|作品集)""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    val backgroundScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+
+    @Volatile
+    var activeJob: Job? = null
+
+    fun isRunning(): Boolean = activeJob?.isActive == true
+
+    fun cancelActiveJob(context: Context) {
+        activeJob?.cancel()
+        activeJob = null
+        cancelNotification(context)
+    }
 
     private val checkOkHttpClient by lazy {
         val dispatcher = Dispatcher().apply {
@@ -73,6 +115,7 @@ object DownloadUpdateChecker {
 
     private val lock = Any()
     private var outdated: MutableSet<Long>? = null
+    private var lastCheckedMap: MutableMap<Long, Long>? = null
     private var hasChecked = false
     private val latestToOldGid = ConcurrentHashMap<Long, Long>()
 
@@ -84,6 +127,7 @@ object DownloadUpdateChecker {
         /** oldGid -> (latestGid, latestToken) for galleries that have a newer version */
         val latestVersions: Map<Long, Pair<Long, String>> = emptyMap(),
         val rateLimited: Boolean = false,
+        val skippedRecent: Int = 0,
     )
 
     private fun prefs(context: Context): SharedPreferences =
@@ -96,15 +140,38 @@ object DownloadUpdateChecker {
             val set = p.getStringSet(KEY_OUTDATED_GIDS, null)
                 ?.mapNotNullTo(HashSet()) { it.toLongOrNull() }
                 ?: HashSet()
+            val times = HashMap<Long, Long>()
+            p.getStringSet(KEY_LAST_CHECKED_TIMES, null)?.forEach { entry ->
+                val sep = entry.indexOf(':')
+                if (sep > 0) {
+                    val gid = entry.substring(0, sep).toLongOrNull()
+                    val ts = entry.substring(sep + 1).toLongOrNull()
+                    if (gid != null && ts != null) {
+                        times[gid] = ts
+                    }
+                }
+            }
             outdated = set
+            lastCheckedMap = times
             set
         }
     }
 
     private fun save(context: Context) {
-        val snapshot = synchronized(lock) { outdated?.map { it.toString() }?.toSet() ?: emptySet() }
+        val (snapshot, timeSnapshot) = synchronized(lock) {
+            val s = outdated?.map { it.toString() }?.toSet() ?: emptySet()
+            val cutoff = System.currentTimeMillis() - RECENT_CHECK_TTL_MS * 2
+            val t = lastCheckedMap
+                ?.entries
+                ?.filter { it.value >= cutoff }
+                ?.map { "${it.key}:${it.value}" }
+                ?.toSet()
+                ?: emptySet()
+            s to t
+        }
         prefs(context).edit()
             .putStringSet(KEY_OUTDATED_GIDS, snapshot)
+            .putStringSet(KEY_LAST_CHECKED_TIMES, timeSnapshot)
             .putBoolean(KEY_HAS_CHECKED, hasChecked)
             .apply()
     }
@@ -130,7 +197,10 @@ object DownloadUpdateChecker {
     fun removeOutdated(context: Context, gid: Long) {
         latestToOldGid.entries.removeIf { it.value == gid }
         val set = ensureLoaded(context)
-        val removed = synchronized(lock) { set.remove(gid) }
+        val removed = synchronized(lock) {
+            lastCheckedMap?.remove(gid)
+            set.remove(gid)
+        }
         if (removed) {
             save(context)
         }
@@ -138,21 +208,148 @@ object DownloadUpdateChecker {
 
     fun findOutdatedGidForLatest(latestGid: Long): Long? = latestToOldGid[latestGid]
 
+    private fun canPostNotifications(context: Context): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+
+    private fun ensureProgressChannel(context: Context): String {
+        val channelId = "${context.packageName}.update_check"
+        val manager = NotificationManagerCompat.from(context)
+        manager.createNotificationChannel(
+            NotificationChannelCompat.Builder(channelId, NotificationManagerCompat.IMPORTANCE_LOW)
+                .setName(context.getString(R.string.download_update_channel_name))
+                .build(),
+        )
+        return channelId
+    }
+
+    fun showProgressNotification(
+        context: Context,
+        title: String,
+        checked: Int,
+        total: Int,
+        found: Int,
+    ) {
+        val appContext = context.applicationContext
+        if (!canPostNotifications(appContext)) return
+        val channelId = ensureProgressChannel(appContext)
+        val contentIntent = PendingIntent.getActivity(
+            appContext,
+            NOTIFICATION_ID_PROGRESS,
+            Intent(appContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val text = appContext.getString(
+            R.string.settings_download_check_update_progress,
+            checked,
+            total,
+            found,
+        )
+        val notification = NotificationCompat.Builder(appContext, channelId)
+            .setSmallIcon(R.drawable.v_download_x24)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setProgress(total.coerceAtLeast(1), checked.coerceAtLeast(0), total <= 0)
+            .setContentIntent(contentIntent)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+            .build()
+        try {
+            NotificationManagerCompat.from(appContext).notify(NOTIFICATION_ID_PROGRESS, notification)
+        } catch (_: SecurityException) {
+        }
+    }
+
+    fun showCompletedNotification(
+        context: Context,
+        title: String,
+        message: String,
+    ) {
+        val appContext = context.applicationContext
+        if (!canPostNotifications(appContext)) return
+        val channelId = ensureProgressChannel(appContext)
+        val contentIntent = PendingIntent.getActivity(
+            appContext,
+            NOTIFICATION_ID_PROGRESS,
+            Intent(appContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notification = NotificationCompat.Builder(appContext, channelId)
+            .setSmallIcon(R.drawable.v_download_x24)
+            .setContentTitle(title)
+            .setContentText(message)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(message))
+            .setOngoing(false)
+            .setAutoCancel(true)
+            .setProgress(0, 0, false)
+            .setContentIntent(contentIntent)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .build()
+        try {
+            NotificationManagerCompat.from(appContext).notify(NOTIFICATION_ID_PROGRESS, notification)
+        } catch (_: SecurityException) {
+        }
+    }
+
+    fun cancelNotification(context: Context) {
+        runCatching {
+            NotificationManagerCompat.from(context.applicationContext).cancel(NOTIFICATION_ID_PROGRESS)
+        }
+    }
+
+    private fun isLikelyUpdating(info: GalleryInfo): Boolean {
+        val t1 = info.title.orEmpty()
+        val t2 = info.titleJpn.orEmpty()
+        return PATTERN_LIKELY_UPDATING.containsMatchIn(t1) || PATTERN_LIKELY_UPDATING.containsMatchIn(t2)
+    }
+
     /**
-     * Check every gallery in [infos] serially with throttling and backoff. Results are saved
-     * incrementally, so a cancelled or rate-limited check keeps what has been found so far.
-     *
-     * If [onFoundUpdate] is provided, it is invoked immediately as each outdated gallery is
-     * discovered.
+     * Check galleries in [infos] serially with throttling, backoff, incremental skipping of
+     * recently-checked items (resume support), and smart priority ordering.
      */
     suspend fun check(
         context: Context,
         infos: List<GalleryInfo>,
+        skipRecentlyChecked: Boolean = true,
         onFoundUpdate: (suspend (oldGid: Long, latestGid: Long, latestToken: String) -> Unit)? = null,
         onProgress: suspend (checked: Int, total: Int, found: Int) -> Unit,
     ): Result {
         val set = ensureLoaded(context)
-        val total = infos.size
+        val now = System.currentTimeMillis()
+        val pendingInfos: List<GalleryInfo>
+        val skippedRecent: Int
+
+        if (skipRecentlyChecked && infos.isNotEmpty()) {
+            val filtered = synchronized(lock) {
+                val times = lastCheckedMap ?: emptyMap()
+                infos.filter { info ->
+                    val lastTs = times[info.gid] ?: 0L
+                    (now - lastTs) >= RECENT_CHECK_TTL_MS || set.contains(info.gid)
+                }
+            }
+            if (filtered.isEmpty()) {
+                // All items were checked recently; user explicitly asked to re-check, so run full list
+                pendingInfos = infos
+                skippedRecent = 0
+            } else {
+                pendingInfos = filtered
+                skippedRecent = infos.size - filtered.size
+            }
+        } else {
+            pendingInfos = infos
+            skippedRecent = 0
+        }
+
+        // Prioritize likely-updating collections (date ranges / ongoing / pixiv / fanbox) & newer galleries first
+        val orderedInfos = pendingInfos.sortedWith(
+            compareByDescending<GalleryInfo> { isLikelyUpdating(it) }
+                .thenByDescending { it.gid },
+        )
+
+        val total = orderedInfos.size
         val checked = AtomicInteger(0)
         val found = AtomicInteger(0)
         val failed = AtomicInteger(0)
@@ -164,7 +361,7 @@ object DownloadUpdateChecker {
             onProgress(0, total, 0)
             if (total > 0) {
                 val referer = EhUrl.referer
-                for ((index, info) in infos.withIndex()) {
+                for ((index, info) in orderedInfos.withIndex()) {
                     currentCoroutineContext().ensureActive()
                     if (rateLimited.get()) {
                         break
@@ -187,7 +384,10 @@ object DownloadUpdateChecker {
                         when (val checkOutcome = checkSingle(info.gid, token, referer, rateLimited)) {
                             is SingleOutcome.HasUpdate -> {
                                 consecutiveFailures = 0
-                                synchronized(lock) { set.add(info.gid) }
+                                synchronized(lock) {
+                                    set.add(info.gid)
+                                    lastCheckedMap?.put(info.gid, System.currentTimeMillis())
+                                }
                                 latestVersions[info.gid] = checkOutcome.latestGid to checkOutcome.latestToken
                                 latestToOldGid[checkOutcome.latestGid] = info.gid
                                 found.incrementAndGet()
@@ -199,7 +399,10 @@ object DownloadUpdateChecker {
 
                             SingleOutcome.UpToDate -> {
                                 consecutiveFailures = 0
-                                synchronized(lock) { set.remove(info.gid) }
+                                synchronized(lock) {
+                                    set.remove(info.gid)
+                                    lastCheckedMap?.put(info.gid, System.currentTimeMillis())
+                                }
                             }
 
                             SingleOutcome.Failed -> {
@@ -233,7 +436,7 @@ object DownloadUpdateChecker {
             synchronized(lock) { hasChecked = true }
             save(context)
         }
-        return Result(total, checked.get(), found.get(), failed.get(), latestVersions, rateLimited.get())
+        return Result(total, checked.get(), found.get(), failed.get(), latestVersions, rateLimited.get(), skippedRecent)
     }
 
     private sealed interface SingleOutcome {
@@ -271,7 +474,6 @@ object DownloadUpdateChecker {
                 }
                 val gndIndex = body.indexOf(GND_MARKER)
                 if (gndIndex < 0) {
-                    // Valid gallery page without <div id="gnd"> means no newer versions
                     return@use if (body.contains("id=\"gd1\"") || body.contains("id=\"gn\"")) {
                         SingleOutcome.UpToDate
                     } else {

@@ -768,4 +768,10 @@
         <item quantity="other">年</item>
     </plurals>
     <string name="reader_sidebar_toggle">切换阅读器缩略图侧栏</string>
+    <string name="download_update_run_in_background">后台运行</string>
+    <string name="download_update_moved_to_background">已切换到后台运行，可在通知栏查看进度</string>
+    <string name="download_update_channel_name">更新检测进度</string>
+    <string name="download_update_running_in_background">后台正在检测更新中，可在通知栏查看进度。</string>
+    <string name="download_update_stop_background">停止检测</string>
+    <string name="download_update_keep_background">继续后台运行</string>
 </resources>

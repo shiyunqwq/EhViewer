@@ -31,36 +31,51 @@ import com.hippo.ehviewer.ui.SettingsActivity
 import com.hippo.preference.DialogPreference
 import com.hippo.util.withUIContext
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 class CheckUpdateDownloadPreference(
     context: Context,
     attrs: AttributeSet? = null,
-) : DialogPreference(context, attrs),
-    CoroutineScope {
-    override val coroutineContext = Dispatchers.IO + Job()
+) : DialogPreference(context, attrs) {
 
     override fun onPrepareDialogBuilder(builder: AlertDialog.Builder) {
-        builder.setTitle(R.string.settings_download_check_update)
-            .setMessage(R.string.settings_download_check_update_confirm)
-            .setPositiveButton(android.R.string.ok) { _: DialogInterface, _: Int ->
-                startCheckUpdate()
-            }
-            .setNegativeButton(android.R.string.cancel, null)
+        if (DownloadUpdateChecker.isRunning()) {
+            builder.setTitle(R.string.settings_download_check_update)
+                .setMessage(R.string.download_update_running_in_background)
+                .setPositiveButton(R.string.download_update_keep_background, null)
+                .setNegativeButton(R.string.download_update_stop_background) { _: DialogInterface, _: Int ->
+                    DownloadUpdateChecker.cancelActiveJob(context)
+                }
+        } else {
+            builder.setTitle(R.string.settings_download_check_update)
+                .setMessage(R.string.settings_download_check_update_confirm)
+                .setPositiveButton(android.R.string.ok) { _: DialogInterface, _: Int ->
+                    startCheckUpdate()
+                }
+                .setNegativeButton(android.R.string.cancel, null)
+        }
     }
 
     private fun startCheckUpdate() {
-        if (singletonJob?.isActive == true) {
+        if (DownloadUpdateChecker.isRunning()) {
             showTip(GetText.getString(R.string.settings_download_check_update_running))
             return
         }
+        val appContext = context.applicationContext
+        val notifTitle = appContext.getString(R.string.settings_download_check_update)
+        val inBackground = AtomicBoolean(false)
+        val lastChecked = AtomicInteger(0)
+        val lastTotal = AtomicInteger(0)
+        val lastFound = AtomicInteger(0)
+
         val dialogView = LayoutInflater.from(context)
             .inflate(R.layout.preference_dialog_check_update, null)
         val progressText = dialogView.findViewById<TextView>(R.id.progress_text)
@@ -68,13 +83,24 @@ class CheckUpdateDownloadPreference(
             .setTitle(R.string.settings_download_check_update)
             .setView(dialogView)
             .setCancelable(false)
+            .setPositiveButton(R.string.download_update_run_in_background) { d, _ ->
+                inBackground.set(true)
+                d.dismiss()
+                DownloadUpdateChecker.showProgressNotification(
+                    appContext,
+                    notifTitle,
+                    lastChecked.get(),
+                    lastTotal.get(),
+                    lastFound.get(),
+                )
+                showTip(appContext.getString(R.string.download_update_moved_to_background))
+            }
             .setNegativeButton(android.R.string.cancel) { _, _ ->
-                singletonJob?.cancel()
+                DownloadUpdateChecker.cancelActiveJob(appContext)
             }
             .show()
 
-        val appContext = context.applicationContext
-        singletonJob = launch {
+        val job = DownloadUpdateChecker.backgroundScope.launch {
             val updatedCount = AtomicInteger(0)
             val failedCount = AtomicInteger(0)
             var total = 0
@@ -86,6 +112,7 @@ class CheckUpdateDownloadPreference(
                     ArrayList(DownloadManager.allDownloadInfoList)
                 }
                 total = downloadList.size
+                lastTotal.set(total)
                 if (total == 0) {
                     return@launch
                 }
@@ -93,6 +120,7 @@ class CheckUpdateDownloadPreference(
                 val checkResult = DownloadUpdateChecker.check(
                     context = appContext,
                     infos = downloadList,
+                    skipRecentlyChecked = true,
                     onFoundUpdate = { oldGid, latestGid, latestToken ->
                         if (latestGid != oldGid && processedOldGids.add(oldGid)) {
                             when (
@@ -129,14 +157,27 @@ class CheckUpdateDownloadPreference(
                         }
                     },
                     onProgress = { checked, totalCount, found ->
+                        lastChecked.set(checked)
+                        lastTotal.set(totalCount)
+                        lastFound.set(found)
                         foundCount.set(found)
-                        withUIContext {
-                            progressText.text = GetText.getString(
-                                R.string.settings_download_check_update_progress,
+                        if (inBackground.get()) {
+                            DownloadUpdateChecker.showProgressNotification(
+                                appContext,
+                                notifTitle,
                                 checked,
                                 totalCount,
                                 found,
                             )
+                        } else {
+                            withUIContext {
+                                progressText.text = GetText.getString(
+                                    R.string.settings_download_check_update_progress,
+                                    checked,
+                                    totalCount,
+                                    found,
+                                )
+                            }
                         }
                     },
                 )
@@ -147,6 +188,9 @@ class CheckUpdateDownloadPreference(
                 cancelled = true
                 throw e
             } finally {
+                if (DownloadUpdateChecker.activeJob == currentCoroutineContext()[Job]) {
+                    DownloadUpdateChecker.activeJob = null
+                }
                 withContext(NonCancellable + Dispatchers.Main) {
                     runCatching {
                         if (progressDialog.isShowing) {
@@ -163,15 +207,19 @@ class CheckUpdateDownloadPreference(
                         failed > 0 -> GetText.getString(R.string.settings_download_check_update_done_with_errors, failed)
                         else -> GetText.getString(R.string.settings_download_check_update_none)
                     }
-                    showTip(msg)
+                    if (inBackground.get()) {
+                        DownloadUpdateChecker.showCompletedNotification(appContext, notifTitle, msg)
+                    } else {
+                        DownloadUpdateChecker.cancelNotification(appContext)
+                        showTip(msg)
+                    }
                 }
             }
         }
+        DownloadUpdateChecker.activeJob = job
     }
 
     private fun showTip(msg: String) {
         (context as? SettingsActivity)?.showTip(msg, Snackbar.LENGTH_LONG)
     }
 }
-
-private var singletonJob: Job? = null
