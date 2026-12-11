@@ -1,18 +1,27 @@
 package com.hippo.ehviewer.download
 
+import android.util.LruCache
+import com.hippo.ehviewer.EhApplication
+import com.hippo.ehviewer.client.data.GalleryDetail
 import com.hippo.ehviewer.client.data.GalleryInfo
+import com.hippo.ehviewer.client.parser.GalleryDetailUrlParser
+import com.hippo.ehviewer.dao.DownloadInfo
 import java.text.Normalizer
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Purely local, zero-network matcher that detects whether the user's download list
  * already contains an older version of a gallery shown in browse/search results.
  *
- * Combines:
- * 1. Exact known-upgrade records (DownloadUpdateChecker + GalleryDetail cache).
- * 2. Cached normalized-title index that tolerates date-range changes (e.g. 12.01~12.10 -> 12.01~12.20),
- *    version bumps (v1.0 -> v1.2), and trailing translation/format brackets while keeping
- *    distinct volume/chapter numbers and artist prefixes separated.
+ * Performance design:
+ * - All full-list indexing and incremental add/remove updates run on a dedicated
+ *   single-threaded background executor (never blocking the Android UI thread).
+ * - UI lookups use lock-free ConcurrentHashMap reads + LruCache for normalized
+ *   title keys, keeping onBindViewHolder strictly O(1) with zero stutter on
+ *   double-tap download or fast scrolling.
  */
 object OlderVersionMatcher {
     private data class Entry(
@@ -21,13 +30,35 @@ object OlderVersionMatcher {
         val artistKey: String,
     )
 
-    private data class IndexSnapshot(
-        val fingerprint: Long,
-        val keyMap: Map<String, List<Entry>>,
+    private data class RawItem(
+        val gid: Long,
+        val category: Int,
+        val title: String?,
+        val titleJpn: String?,
     )
 
+    private val worker = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "OlderVersionMatcher").apply { isDaemon = true }
+    }
+
+    // Lock-free readable from UI thread; mutated exclusively by [worker] using immutable value lists.
+    private val keyMap = ConcurrentHashMap<String, List<Entry>>()
+
+    // Accessed exclusively by [worker] for O(1) incremental removals.
+    private val gidToKeys = HashMap<Long, List<String>>()
+
+    // Caches normalized (coreKey, artistKey) per raw title string to avoid repeated regex work on UI thread.
+    private val titleNormCache = LruCache<String, Pair<String, String>>(1024)
+
+    // Caches match result per gid, invalidated lazily via [indexVersion].
+    private val indexVersion = AtomicLong(0L)
+
     @Volatile
-    private var cachedIndex: IndexSnapshot? = null
+    private var cachedResultVersion: Long = -1L
+    private val resultCache = LruCache<Long, Boolean>(1024)
+
+    @Volatile
+    private var initialized: Boolean = false
 
     private val REGEX_BRACKET_GROUPS = Regex("""\[[^\]]*]|\([^)]*\)|\{[^}]*\}|【[^】]*】""")
     private val REGEX_EVENT_PREFIX = Regex(
@@ -52,70 +83,202 @@ object OlderVersionMatcher {
 
     private const val MIN_CORE_LENGTH = 4
 
+    private val downloadListener = object : DownloadManager.DownloadInfoListener {
+        override fun onAdd(info: DownloadInfo, list: List<DownloadInfo>, position: Int) {
+            val item = RawItem(info.gid, info.category, info.title, info.titleJpn)
+            worker.execute {
+                addItemOnWorker(item)
+                indexVersion.incrementAndGet()
+            }
+        }
+
+        override fun onUpdate(info: DownloadInfo, list: List<DownloadInfo>) {}
+
+        override fun onUpdateAll() {}
+
+        override fun onReload() {
+            scheduleFullRebuildFromUi()
+        }
+
+        override fun onChange() {
+            scheduleFullRebuildFromUi()
+        }
+
+        override fun onRenameLabel(from: String, to: String) {}
+
+        override fun onRemove(info: DownloadInfo, list: List<DownloadInfo>, position: Int) {
+            val gid = info.gid
+            worker.execute {
+                removeItemOnWorker(gid)
+                indexVersion.incrementAndGet()
+            }
+        }
+
+        override fun onUpdateLabels() {}
+    }
+
+    private fun ensureInitializedOnUi() {
+        if (initialized) return
+        initialized = true
+        DownloadManager.addDownloadInfoListener(downloadListener)
+        scheduleFullRebuildFromUi()
+    }
+
+    private fun scheduleFullRebuildFromUi() {
+        val snapshot = DownloadManager.allDownloadInfoList.map {
+            RawItem(it.gid, it.category, it.title, it.titleJpn)
+        }
+        worker.execute {
+            rebuildAllOnWorker(snapshot)
+            indexVersion.incrementAndGet()
+        }
+    }
+
+    private fun rebuildAllOnWorker(items: List<RawItem>) {
+        val tempKeyMap = HashMap<String, MutableList<Entry>>(items.size * 2)
+        val tempGidToKeys = HashMap<Long, MutableList<String>>(items.size * 2)
+        for (item in items) {
+            indexRawItem(item, tempKeyMap, tempGidToKeys)
+        }
+        keyMap.clear()
+        for ((k, v) in tempKeyMap) {
+            keyMap[k] = v.toList()
+        }
+        gidToKeys.clear()
+        for ((gid, keys) in tempGidToKeys) {
+            gidToKeys[gid] = keys.toList()
+        }
+    }
+
+    private fun addItemOnWorker(item: RawItem) {
+        removeItemOnWorker(item.gid)
+        val keys = ArrayList<String>(2)
+        val titles = collectTitles(item.title, item.titleJpn)
+        for (rawTitle in titles) {
+            val (coreKey, artistKey) = getNormalizedTitleAndArtist(rawTitle)
+            if (coreKey.length < MIN_CORE_LENGTH) continue
+            val existing = keyMap[coreKey]
+            val updated = if (existing == null) {
+                listOf(Entry(item.gid, item.category, artistKey))
+            } else if (existing.any { it.gid == item.gid }) {
+                existing
+            } else {
+                existing + Entry(item.gid, item.category, artistKey)
+            }
+            keyMap[coreKey] = updated
+            if (!keys.contains(coreKey)) {
+                keys.add(coreKey)
+            }
+        }
+        if (keys.isNotEmpty()) {
+            gidToKeys[item.gid] = keys
+        }
+    }
+
+    private fun removeItemOnWorker(gid: Long) {
+        val keys = gidToKeys.remove(gid) ?: return
+        for (k in keys) {
+            val existing = keyMap[k] ?: continue
+            val filtered = existing.filter { it.gid != gid }
+            if (filtered.isEmpty()) {
+                keyMap.remove(k)
+            } else {
+                keyMap[k] = filtered
+            }
+        }
+    }
+
+    private fun indexRawItem(
+        item: RawItem,
+        targetKeyMap: MutableMap<String, MutableList<Entry>>,
+        targetGidToKeys: MutableMap<Long, MutableList<String>>,
+    ) {
+        val titles = collectTitles(item.title, item.titleJpn)
+        for (rawTitle in titles) {
+            val (coreKey, artistKey) = getNormalizedTitleAndArtist(rawTitle)
+            if (coreKey.length < MIN_CORE_LENGTH) continue
+            val bucket = targetKeyMap.getOrPut(coreKey) { ArrayList(2) }
+            if (bucket.none { it.gid == item.gid }) {
+                bucket.add(Entry(item.gid, item.category, artistKey))
+            }
+            val keyList = targetGidToKeys.getOrPut(item.gid) { ArrayList(2) }
+            if (!keyList.contains(coreKey)) {
+                keyList.add(coreKey)
+            }
+        }
+    }
+
+    private fun collectTitles(title: String?, titleJpn: String?): List<String> = buildList(2) {
+        title?.takeIf { it.isNotBlank() }?.let { add(it) }
+        titleJpn?.takeIf { it.isNotBlank() && it != title }?.let { add(it) }
+    }
+
     fun hasOlderVersionInDownloads(gi: GalleryInfo): Boolean {
+        ensureInitializedOnUi()
+
         if (DownloadManager.containDownloadInfo(gi.gid)) {
             return false
         }
-        if (GalleryUpgradeHelper.findKnownOldVersionInDownloads(gi) != null) {
+
+        // O(1) exact known-upgrade checks (avoids O(N) LinkedList scan on UI thread)
+        if (hasExactKnownOlderVersionO1(gi)) {
             return true
         }
 
-        val index = getOrBuildIndex()
-        if (index.keyMap.isEmpty()) return false
-
-        val titles = buildList(2) {
-            gi.title?.takeIf { it.isNotBlank() }?.let { add(it) }
-            gi.titleJpn?.takeIf { it.isNotBlank() && it != gi.title }?.let { add(it) }
+        if (keyMap.isEmpty()) {
+            return false
         }
-        if (titles.isEmpty()) return false
 
+        val currentVersion = indexVersion.get()
+        if (cachedResultVersion != currentVersion) {
+            resultCache.evictAll()
+            cachedResultVersion = currentVersion
+        } else {
+            resultCache.get(gi.gid)?.let { return it }
+        }
+
+        val titles = collectTitles(gi.title, gi.titleJpn)
+        var matched = false
         for (rawTitle in titles) {
-            val (coreKey, artistKey) = normalizeTitleAndArtist(rawTitle)
+            val (coreKey, artistKey) = getNormalizedTitleAndArtist(rawTitle)
             if (coreKey.length < MIN_CORE_LENGTH) continue
-            val candidates = index.keyMap[coreKey] ?: continue
+            val candidates = keyMap[coreKey] ?: continue
             for (entry in candidates) {
                 if (entry.gid >= gi.gid) continue
                 if (entry.category > 0 && gi.category > 0 && entry.category != gi.category) continue
                 if (artistKey.isNotEmpty() && entry.artistKey.isNotEmpty() && artistKey != entry.artistKey) continue
+                matched = true
+                break
+            }
+            if (matched) break
+        }
+
+        resultCache.put(gi.gid, matched)
+        return matched
+    }
+
+    private fun hasExactKnownOlderVersionO1(gi: GalleryInfo): Boolean {
+        val selfGid = gi.gid
+        val detailParent = (gi as? GalleryDetail)?.parent
+            ?: EhApplication.galleryDetailCache[selfGid]?.parent
+        GalleryDetailUrlParser.parse(detailParent)?.gid?.let { parentGid ->
+            if (parentGid != selfGid && DownloadManager.containDownloadInfo(parentGid)) {
+                return true
+            }
+        }
+        DownloadUpdateChecker.findOutdatedGidForLatest(selfGid)?.let { outdatedGid ->
+            if (outdatedGid != selfGid && DownloadManager.containDownloadInfo(outdatedGid)) {
                 return true
             }
         }
         return false
     }
 
-    private fun getOrBuildIndex(): IndexSnapshot {
-        val list = DownloadManager.allDownloadInfoList
-        val fp = computeFingerprint(list)
-        val existing = cachedIndex
-        if (existing != null && existing.fingerprint == fp) {
-            return existing
-        }
-        val map = HashMap<String, MutableList<Entry>>(list.size * 2)
-        for (info in list) {
-            val titles = buildList(2) {
-                info.title?.takeIf { it.isNotBlank() }?.let { add(it) }
-                info.titleJpn?.takeIf { it.isNotBlank() && it != info.title }?.let { add(it) }
-            }
-            for (rawTitle in titles) {
-                val (coreKey, artistKey) = normalizeTitleAndArtist(rawTitle)
-                if (coreKey.length < MIN_CORE_LENGTH) continue
-                val bucket = map.getOrPut(coreKey) { ArrayList(2) }
-                if (bucket.none { it.gid == info.gid }) {
-                    bucket.add(Entry(info.gid, info.category, artistKey))
-                }
-            }
-        }
-        return IndexSnapshot(fp, map).also { cachedIndex = it }
-    }
-
-    private fun computeFingerprint(list: List<com.hippo.ehviewer.dao.DownloadInfo>): Long {
-        var hash = list.size.toLong() * 31L
-        if (list.isNotEmpty()) {
-            hash = hash * 31L + list.first().gid
-            hash = hash * 31L + list.last().gid
-            hash = hash * 31L + list[list.size / 2].gid
-        }
-        return hash
+    private fun getNormalizedTitleAndArtist(raw: String): Pair<String, String> {
+        titleNormCache.get(raw)?.let { return it }
+        val result = normalizeTitleAndArtist(raw)
+        titleNormCache.put(raw, result)
+        return result
     }
 
     internal fun normalizeTitleAndArtist(raw: String): Pair<String, String> {
