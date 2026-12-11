@@ -82,4 +82,13 @@
         android:textStyle="bold"
         tools:ignore="SpUsage" />
 
+    <ImageView
+        android:id="@+id/older_version"
+        android:layout_width="18dp"
+        android:layout_height="18dp"
+        android:layout_gravity="top|left"
+        android:layout_margin="4dp"
+        android:visibility="gone"
+        app:srcCompat="@drawable/v_older_version_x16" />
+
 </com.google.android.material.card.MaterialCardView>

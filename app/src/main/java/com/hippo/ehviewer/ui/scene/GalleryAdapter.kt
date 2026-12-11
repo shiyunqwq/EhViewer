@@ -39,7 +39,8 @@ import com.hippo.ehviewer.client.thumbUrl
 import com.hippo.ehviewer.widget.TileThumb
 import com.hippo.widget.recyclerview.AutoStaggeredGridLayoutManager
 import com.hippo.yorozuya.ViewUtils
-import com.hippo.ehviewer.download.DownloadManager as downloadManager
+import com.hippo.ehviewer.download.DownloadManager
+import com.hippo.ehviewer.download.OlderVersionMatcher as downloadManager
 
 @SuppressLint("InflateParams")
 internal abstract class GalleryAdapter(
@@ -297,13 +298,21 @@ internal abstract class GalleryAdapter(
                 }
                 holder.favourited!!.visibility =
                     if (mShowFavourited && gi.favoriteSlot >= -1 && gi.favoriteSlot <= 10) View.VISIBLE else View.GONE
-                holder.downloaded!!.visibility =
-                    if (downloadManager.containDownloadInfo(gi.gid)) View.VISIBLE else View.GONE
+                val isDownloaded = downloadManager.containDownloadInfo(gi.gid)
+                holder.downloaded!!.visibility = if (isDownloaded) View.VISIBLE else View.GONE
+                holder.olderVersion?.visibility =
+                    if (!isDownloaded && OlderVersionMatcher.hasOlderVersionInDownloads(gi)) View.VISIBLE else View.GONE
             }
 
             TYPE_GRID -> {
                 (holder.thumb as TileThumb).setThumbSize(gi.thumbWidth, gi.thumbHeight)
                 holder.thumb.load(getThumbKey(gi.gid), gi.thumbUrl ?: return, hardware = false)
+                holder.olderVersion?.visibility =
+                    if (!downloadManager.containDownloadInfo(gi.gid) && OlderVersionMatcher.hasOlderVersionInDownloads(gi)) {
+                        View.VISIBLE
+                    } else {
+                        View.GONE
+                    }
                 if (Settings.thumbShowTitle) {
                     holder.title.text = EhUtils.getSuitableTitle(gi)
                     holder.title.visibility = View.VISIBLE
