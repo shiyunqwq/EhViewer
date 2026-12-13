@@ -30,6 +30,7 @@ import com.hippo.ehviewer.Settings
 import com.hippo.ehviewer.client.EhClient
 import com.hippo.ehviewer.client.EhRequest
 import com.hippo.ehviewer.client.data.GalleryInfo
+import com.hippo.ehviewer.download.DownloadLabelRuleManager
 import com.hippo.ehviewer.download.DownloadManager
 import com.hippo.ehviewer.download.DownloadService
 import com.hippo.ehviewer.download.DownloadUpdateChecker
@@ -203,6 +204,27 @@ object CommonOperations {
         if (toAdd.isEmpty()) {
             activity.showTip(R.string.added_to_download_list, BaseScene.LENGTH_SHORT)
             return
+        }
+        if (DownloadLabelRuleManager.hasEnabledRules(activity)) {
+            val remaining = ArrayList<GalleryInfo>(toAdd.size)
+            var matchedAny = false
+            for (gi in toAdd) {
+                val match = DownloadLabelRuleManager.matchLabel(gi, activity)
+                if (match != null) {
+                    enqueueDownloadStart(activity, gi, match.targetLabel)
+                    matchedAny = true
+                } else {
+                    remaining.add(gi)
+                }
+            }
+            if (remaining.isEmpty()) {
+                activity.showTip(R.string.added_to_download_list, BaseScene.LENGTH_SHORT)
+                return
+            }
+            if (matchedAny) {
+                toAdd.clear()
+                toAdd.addAll(remaining)
+            }
         }
         var justStart = forceDefault
         var label: String? = null

@@ -57,6 +57,11 @@
         app:iconSpaceReserved="false"
         app:summary="@string/settings_download_double_click_download_summary" />
 
+    <Preference
+        android:key="download_label_rules"
+        android:title="@string/settings_download_label_rules"
+        app:iconSpaceReserved="false" />
+
     <rikka.preference.SimpleMenuPreference
         android:defaultValue="3"
         android:key="download_thread"
