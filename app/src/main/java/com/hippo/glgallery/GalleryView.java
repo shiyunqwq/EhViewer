@@ -426,11 +426,19 @@ public final class GalleryView extends GLView implements GestureRecognizer.Liste
     }
 
     public void pageLeft() {
-        postMethod(METHOD_PAGE_LEFT);
+        pageLeft(false);
+    }
+
+    public void pageLeft(boolean waitIfNotLoaded) {
+        postMethod(METHOD_PAGE_LEFT, waitIfNotLoaded);
     }
 
     public void pageRight() {
-        postMethod(METHOD_PAGE_RIGHT);
+        pageRight(false);
+    }
+
+    public void pageRight(boolean waitIfNotLoaded) {
+        postMethod(METHOD_PAGE_RIGHT, waitIfNotLoaded);
     }
 
     public void setScaleMode(int scaleMode) {
@@ -790,17 +798,17 @@ public final class GalleryView extends GLView implements GestureRecognizer.Liste
         }
     }
 
-    private void pageLeftInternal() {
+    private void pageLeftInternal(boolean waitIfNotLoaded) {
         notifyTryNextGalleryIfMatch(false);
         if (mLayoutManager != null) {
-            mLayoutManager.onPageLeft();
+            mLayoutManager.onPageLeft(waitIfNotLoaded);
         }
     }
 
-    private void pageRightInternal() {
+    private void pageRightInternal(boolean waitIfNotLoaded) {
         notifyTryNextGalleryIfMatch(true);
         if (mLayoutManager != null) {
-            mLayoutManager.onPageRight();
+            mLayoutManager.onPageRight(waitIfNotLoaded);
         }
     }
 
@@ -956,10 +964,10 @@ public final class GalleryView extends GLView implements GestureRecognizer.Liste
                     setCurrentPageInternal((Integer) args[0]);
                     break;
                 case METHOD_PAGE_LEFT:
-                    pageLeftInternal();
+                    pageLeftInternal(args.length > 0 && Boolean.TRUE.equals(args[0]));
                     break;
                 case METHOD_PAGE_RIGHT:
-                    pageRightInternal();
+                    pageRightInternal(args.length > 0 && Boolean.TRUE.equals(args[0]));
                     break;
                 case METHOD_SET_SCALE_MODE:
                     setScaleModeInternal((Integer) args[0]);
@@ -1444,7 +1452,15 @@ public final class GalleryView extends GLView implements GestureRecognizer.Liste
 
         public abstract void onPageLeft();
 
+        public void onPageLeft(boolean waitIfNotLoaded) {
+            onPageLeft();
+        }
+
         public abstract void onPageRight();
+
+        public void onPageRight(boolean waitIfNotLoaded) {
+            onPageRight();
+        }
 
         public abstract boolean isTapOrPressDisable();
 
