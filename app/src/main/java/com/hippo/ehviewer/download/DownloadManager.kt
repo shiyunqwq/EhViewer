@@ -58,6 +58,23 @@ object DownloadManager : OnSpiderListener {
     // All download dirname
     private val mAllDownloadDirname = ConcurrentHashMap<Long, String>()
     private val mCleanupScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val mDbBatchExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "DownloadManager-DbBatch").apply { isDaemon = true }
+    }
+
+    private fun updateDownloadInfosAsync(list: List<DownloadInfo>) {
+        if (list.isEmpty()) return
+        val snapshot = ArrayList(list)
+        mDbBatchExecutor.execute {
+            for (chunk in snapshot.chunked(500)) {
+                try {
+                    EhDB.updateDownloadInfo(chunk)
+                } catch (e: Exception) {
+                    Log.e(TAG, "Failed to batch update download info", e)
+                }
+            }
+        }
+    }
     private val mPendingUpgradeLock = Any()
     private var mPendingUpgradeMap: MutableMap<Long, Long>? = null
 
@@ -398,7 +415,7 @@ object DownloadManager : OnSpiderListener {
     }
 
     fun startRangeDownload(gidList: LongList) {
-        var update = false
+        val toUpdate = ArrayList<DownloadInfo>()
         for (i in 0 until gidList.size) {
             val gid = gidList[i]
             clearPendingUpgradeFrom(gid)
@@ -408,16 +425,16 @@ object DownloadManager : OnSpiderListener {
                 continue
             }
             if (info.state == DownloadInfo.STATE_NONE || info.state == DownloadInfo.STATE_FAILED || info.state == DownloadInfo.STATE_FINISH) {
-                update = true
                 // Set state DownloadInfo.STATE_WAIT
                 info.state = DownloadInfo.STATE_WAIT
                 // Add to wait list
                 mWaitList.add(info)
-                // Update in DB
-                EhDB.putDownloadInfo(info)
+                toUpdate.add(info)
             }
         }
-        if (update) {
+        if (toUpdate.isNotEmpty()) {
+            // Batch update in DB asynchronously so UI thread never blocks
+            updateDownloadInfosAsync(toUpdate)
             // Notify Listener
             for (l in mDownloadInfoListeners) {
                 l!!.onUpdateAll()
@@ -427,21 +444,42 @@ object DownloadManager : OnSpiderListener {
         }
     }
 
+    @Volatile
+    private var mPendingStartAllGids: LongList? = null
+
+    fun setPendingStartAllGids(gidList: LongList) {
+        mPendingStartAllGids = gidList
+    }
+
     fun startAllDownload() {
-        var update = false
-        // Start all STATE_NONE and STATE_FAILED item
-        for (info in mAllInfoList) {
-            if (info.state == DownloadInfo.STATE_NONE || info.state == DownloadInfo.STATE_FAILED) {
-                update = true
-                // Set state DownloadInfo.STATE_WAIT
-                info.state = DownloadInfo.STATE_WAIT
-                // Add to wait list
-                mWaitList.add(info)
-                // Update in DB
-                EhDB.putDownloadInfo(info)
+        val pendingGids = mPendingStartAllGids
+        mPendingStartAllGids = null
+        val toUpdate = ArrayList<DownloadInfo>()
+        if (pendingGids != null) {
+            for (i in 0 until pendingGids.size) {
+                val gid = pendingGids[i]
+                val info = mAllInfoMap[gid] ?: continue
+                if (info.state == DownloadInfo.STATE_NONE || info.state == DownloadInfo.STATE_FAILED) {
+                    info.state = DownloadInfo.STATE_WAIT
+                    mWaitList.add(info)
+                    toUpdate.add(info)
+                }
+            }
+        } else {
+            // Start all STATE_NONE and STATE_FAILED item
+            for (info in mAllInfoList) {
+                if (info.state == DownloadInfo.STATE_NONE || info.state == DownloadInfo.STATE_FAILED) {
+                    // Set state DownloadInfo.STATE_WAIT
+                    info.state = DownloadInfo.STATE_WAIT
+                    // Add to wait list
+                    mWaitList.add(info)
+                    toUpdate.add(info)
+                }
             }
         }
-        if (update) {
+        if (toUpdate.isNotEmpty()) {
+            // Batch update in DB asynchronously so UI thread never blocks
+            updateDownloadInfosAsync(toUpdate)
             // Notify Listener
             for (l in mDownloadInfoListeners) {
                 l!!.onUpdateAll()
@@ -653,12 +691,13 @@ object DownloadManager : OnSpiderListener {
 
     fun stopAllDownload() {
         // Stop all in wait list
+        val toUpdate = ArrayList<DownloadInfo>(mWaitList.size)
         for (info in mWaitList) {
             info.state = DownloadInfo.STATE_NONE
-            // Update in DB
-            EhDB.putDownloadInfo(info)
+            toUpdate.add(info)
         }
         mWaitList.clear()
+        updateDownloadInfosAsync(toUpdate)
 
         // Stop current
         stopCurrentDownloadInternal()
@@ -885,32 +924,27 @@ object DownloadManager : OnSpiderListener {
     // Update in DB
     // Update mDownloadListener
     private fun stopRangeDownloadInternal(gidList: LongList) {
-        // Two way
-        if (gidList.size < mWaitList.size) {
-            for (i in 0 until gidList.size) {
-                stopDownloadInternal(gidList[i])
-            }
-        } else {
-            // Check current task
-            if (mCurrentTask != null && gidList.contains(mCurrentTask!!.gid)) {
-                // Stop current
-                stopCurrentDownloadInternal()
-            }
-
-            // Check all in wait list
-            val iterator = mWaitList.iterator()
-            while (iterator.hasNext()) {
-                val info = iterator.next()
-                if (gidList.contains(info.gid)) {
-                    // Remove from wait list
-                    iterator.remove()
-                    // Update state
-                    info.state = DownloadInfo.STATE_NONE
-                    // Update in DB
-                    EhDB.putDownloadInfo(info)
-                }
+        if (gidList.size == 0) return
+        val gidSet = HashSet<Long>(gidList.size * 2)
+        for (i in 0 until gidList.size) {
+            gidSet.add(gidList[i])
+        }
+        // Check current task
+        if (mCurrentTask != null && gidSet.contains(mCurrentTask!!.gid)) {
+            stopCurrentDownloadInternal()
+        }
+        // Check all in wait list in a single pass
+        val toUpdate = ArrayList<DownloadInfo>()
+        val iterator = mWaitList.iterator()
+        while (iterator.hasNext()) {
+            val info = iterator.next()
+            if (gidSet.contains(info.gid)) {
+                iterator.remove()
+                info.state = DownloadInfo.STATE_NONE
+                toUpdate.add(info)
             }
         }
+        updateDownloadInfosAsync(toUpdate)
     }
 
     /**

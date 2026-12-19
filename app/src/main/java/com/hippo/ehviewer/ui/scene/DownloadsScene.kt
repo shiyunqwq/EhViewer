@@ -865,6 +865,18 @@ class DownloadsScene :
             }
 
             R.id.action_start_all -> {
+                val list = mList
+                if (list != null) {
+                    val gidList = LongList()
+                    for (i in 0 until list.size) {
+                        val info = list[i]
+                        if (info.state == DownloadInfo.STATE_NONE || info.state == DownloadInfo.STATE_FAILED) {
+                            gidList.add(info.gid)
+                        }
+                    }
+                    if (gidList.size == 0) return true
+                    DownloadManager.setPendingStartAllGids(gidList)
+                }
                 val intent = Intent(activity, DownloadService::class.java)
                 intent.action = DownloadService.ACTION_START_ALL
                 ContextCompat.startForegroundService(activity, intent)
@@ -904,13 +916,14 @@ class DownloadsScene :
                 val gidList = LongList()
                 for (i in list.size - 1 downTo 0) {
                     val info = list[i]
-                    if (info.state != DownloadInfo.STATE_FINISH) {
+                    if (info.state == DownloadInfo.STATE_NONE || info.state == DownloadInfo.STATE_FAILED) {
                         gidList.add(info.gid)
                     }
                 }
+                if (gidList.size == 0) return true
+                DownloadManager.setPendingStartAllGids(gidList)
                 val intent = Intent(activity, DownloadService::class.java)
-                intent.action = DownloadService.ACTION_START_RANGE
-                intent.putExtra(DownloadService.KEY_GID_LIST, gidList)
+                intent.action = DownloadService.ACTION_START_ALL
                 ContextCompat.startForegroundService(activity, intent)
                 return true
             }
